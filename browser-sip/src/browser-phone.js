@@ -4,6 +4,31 @@ import { sipDestination } from "./config.js";
 const retryDelays = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 const audioConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
 const videoConstraints = { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 20, max: 24 } };
+const managedStun = "stun:stun.cloudflare.com:3478";
+
+export function browserIceServers(siteId, relayServers) {
+  return siteId ? [{ urls: managedStun }, ...relayServers] : relayServers;
+}
+
+export function hasRoutedAudioCandidate(sdp) {
+  const audio = sdp.split(/^m=/m).find((section) => section.startsWith("audio "));
+  if (!audio) return false;
+  const candidates = audio.matchAll(/^a=candidate:\S+ 1 udp \d+ ((?:\d{1,3}\.){3}\d{1,3}) ([1-9]\d{0,4}) typ (?:host|srflx|relay)(?=\s|$)/gim);
+  for (const [, address, port] of candidates) {
+    const [a, b, c, d] = address.split(".").map(Number);
+    if (Number(port) > 65_535 || ![a, b, c, d].every((part) => part <= 255)) continue;
+    if (a === 0 || a === 10 || a === 127 || a >= 224 || a === 100 && b >= 64 && b <= 127 ||
+        a === 169 && b === 254 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168) continue;
+    return true;
+  }
+  return false;
+}
+
+class MediaRouteUnavailable extends Error {
+  constructor() {
+    super("This network could not establish a route for browser audio. Check UDP access or configure a TURN relay.");
+  }
+}
 
 export function supportsVideo(sdp) {
   return typeof sdp === "string" && /^m=video [1-9][0-9]*(?:\/\d+)? /m.test(sdp);
@@ -20,6 +45,17 @@ function mediaOptions(video, camera) {
 // Add a receive-only video line after SIP.js has added the microphone. This
 // allows a screen without a camera to receive a video doorphone's native SIP video.
 class PhoneMedia extends Web.SessionDescriptionHandler {
+  constructor(logger, factory, configuration, requireRoutedAudio) {
+    super(logger, factory, configuration);
+    this.requireRoutedAudio = requireRoutedAudio;
+  }
+
+  async getDescription(options, modifiers) {
+    const description = await super.getDescription(options, modifiers);
+    if (this.requireRoutedAudio && !hasRoutedAudioCandidate(description.body)) throw new MediaRouteUnavailable();
+    return description;
+  }
+
   async updateDirection(options) {
     await super.updateDirection(options);
     const peer = this.peerConnection;
@@ -55,7 +91,7 @@ export class BrowserPhone {
   constructor(config, publish, iceServers = []) {
     this.config = config;
     this.publish = publish;
-    this.iceServers = iceServers;
+    this.iceServers = browserIceServers(config.siteId, iceServers);
     this.connection = "offline";
     this.call = null;
     this.retry = 0;
@@ -101,7 +137,7 @@ export class BrowserPhone {
       sessionDescriptionHandlerFactory: (session) => new PhoneMedia(session.userAgent.getLogger("media"), factory, {
         iceGatheringTimeout: this.iceServers.length ? 4_000 : 1_200,
         peerConnectionConfiguration: { iceServers: this.iceServers, bundlePolicy: "balanced", rtcpMuxPolicy: "require" },
-      }),
+      }, Boolean(this.config.siteId)),
       delegate: {
         onConnect: () => { if (!this.closed && this.registerer) void this.register(); },
         onDisconnect: () => { if (!this.closed) this.reconnect(); },
@@ -230,10 +266,11 @@ export class BrowserPhone {
           if (this.call === call || !this.call) this.update({ message: messages[message.statusCode] ?? "The call could not connect." });
         },
       } });
-    } catch {
-      if (this.call === call) {
+    } catch (error) {
+      if (this.call === call || !this.call) {
         await session.dispose().catch(() => {});
-        this.update({ call: null, message: "Could not start the call. Check microphone and camera permissions." });
+        if (this.call === call || !this.call) this.update({ call: null, message: error instanceof MediaRouteUnavailable
+          ? error.message : "Could not start the call. Check microphone and camera permissions." });
       }
     }
   }
@@ -247,10 +284,11 @@ export class BrowserPhone {
     call.session.sessionDescriptionHandlerOptionsReInvite = options;
     try {
       await call.session.accept({ sessionDescriptionHandlerOptions: options });
-    } catch {
-      if (this.call === call) {
+    } catch (error) {
+      if (this.call === call || !this.call) {
         await call.session.dispose().catch(() => {});
-        this.update({ call: null, message: "Could not answer. Check microphone and camera permissions." });
+        if (this.call === call || !this.call) this.update({ call: null, message: error instanceof MediaRouteUnavailable
+          ? error.message : "Could not answer. Check microphone and camera permissions." });
       }
     }
   }

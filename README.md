@@ -37,6 +37,8 @@ The card is added automatically. In a dashboard choose **Add card → Simson pho
 3. Open Home Assistant over HTTPS and add **Simson phone**. The card finds the location's realm and listener. When opened over HTTP, it can reopen the same dashboard at the configured Home Assistant HTTPS address. Enter the extension's SIP password on the card's Connect form. The password stays in the active browser session.
 4. Dial **100** from a SIP phone at the location to reach the connected screen. From the card, dial an extension or routing code. For an outside number, select the assigned outbound route. For gateway routes, include the browser extension in the route's permitted callers in Simson.
 
+The managed phone uses Cloudflare STUN on UDP port 3478 to discover a public address for browser media. Call signaling and audio go directly to the Simson voice service. A restricted network may require the optional TURN relay.
+
 **Video call** can receive H.264 directly from a SIP video door station with the local camera off. RTSP is only needed if you separately want to embed an RTSP-derived camera entity. A secure browser session, compatible H.264 offer, and usable media path are required.
 
 The dialer, phone controls, and call video cards share the same browser extension in one tab. Use `custom:simson-dialer-card`, `custom:simson-phone-controls-card`, and `custom:simson-video-card` to lay them out independently. With several linked locations, select a location or set the same `config_entry_id` on the cards that should share a session. Saved `custom:simson-relay-card` entries now open the browser phone too. Set `mode: relay` on a card to keep the physical-phone relay.

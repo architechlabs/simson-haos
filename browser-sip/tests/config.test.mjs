@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { dialDestination, extension, readConfig, sipDestination } from "../src/config.js";
-import { supportsVideo } from "../src/browser-phone.js";
+import { browserIceServers, hasRoutedAudioCandidate, supportsVideo } from "../src/browser-phone.js";
 
 const config = {
   realm: "office.sip.example.net",
@@ -45,6 +45,21 @@ test("only a negotiated nonzero video m-line enables the incoming video controls
   assert.ok(supportsVideo("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n"));
   assert.equal(supportsVideo("v=0\r\nm=video 0 UDP/TLS/RTP/SAVPF 96\r\n"), false);
   assert.equal(supportsVideo(undefined), false);
+});
+
+test("the managed browser sends a routable audio candidate on the first SIP offer", () => {
+  const relay = { urls: "turns:relay.example.net:5349", username: "fixture", credential: "fixture" };
+  assert.deepEqual(browserIceServers("site", [relay]), [{ urls: "stun:stun.cloudflare.com:3478" }, relay]);
+  assert.deepEqual(browserIceServers("", [relay]), [relay]);
+  const audio = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 0\r\n";
+  const mdns = "a=candidate:1 1 udp 2130706431 browser.local 50000 typ host\r\n";
+  assert.equal(hasRoutedAudioCandidate(audio + mdns), false);
+  assert.equal(hasRoutedAudioCandidate(audio + "a=candidate:1 1 udp 2130706431 192.168.4.1 50000 typ host\r\n"), false);
+  for (const type of ["host", "srflx", "relay"]) {
+    const publicCandidate = `a=candidate:2 1 UDP 1694498815 203.0.113.1 50000 typ ${type}\r\n`;
+    assert.equal(hasRoutedAudioCandidate(audio + mdns + publicCandidate), true);
+    assert.equal(hasRoutedAudioCandidate(audio + mdns + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n" + publicCandidate), false);
+  }
 });
 
 test("routes local dial codes and prefixed outside calls without accepting injected SIP addresses", () => {
