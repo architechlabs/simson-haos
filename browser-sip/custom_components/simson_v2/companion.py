@@ -9,9 +9,9 @@ DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 def companion_devices(hass):
     registrations = hass.data.get("mobile_app", {}).get("config_entries", {})
     devices = {}
-    if not registrations or not hass.services.has_service("notify", "mobile_app"):
+    if not registrations:
         return devices
-    from homeassistant.components.mobile_app.util import supports_push
+    from homeassistant.components.mobile_app.util import get_notify_service, supports_push
 
     for target, entry in registrations.items():
         data = entry.data
@@ -27,10 +27,13 @@ def companion_devices(hass):
         try:
             if not supports_push(hass, target):
                 continue
+            service = get_notify_service(hass, target)
         except (AttributeError, KeyError, TypeError):
             continue
+        if not service or not hass.services.has_service("notify", service):
+            continue
         name = str(data.get("device_name") or entry.title)
-        devices.setdefault(user, {}).setdefault(device, (name[:80], target))
+        devices.setdefault(user, {}).setdefault(device, (name[:80], service))
     return devices
 
 

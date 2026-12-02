@@ -139,7 +139,8 @@ class CallDeliveryTest(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertEqual(len(self.mobile), 1)
         body = self.mobile[0][2]
-        self.assertEqual(body["target"], ["private-destination-one"])
+        self.assertEqual(self.mobile[0][:2], ("notify", "private-destination-one"))
+        self.assertNotIn("target", body)
         self.assertIn("/lovelace/calls?", body["data"]["url"])
         self.assertTrue(body["data"]["persistent"])
         self.assertTrue(body["data"]["sticky"])
@@ -156,7 +157,7 @@ class CallDeliveryTest(unittest.IsolatedAsyncioTestCase):
         self.site.entry.options["routes"][ENDPOINT]["devices"] = []
         await self.site.ingest(protocol.parse_event(event(), SITE))
         await self.settle()
-        self.assertEqual(self.mobile[0][2]["target"], ["private-destination-one"])
+        self.assertEqual(self.mobile[0][:2], ("notify", "private-destination-one"))
 
     async def test_a_renumbered_extension_cannot_use_an_old_assignment(self):
         self.site.entry.options["routes"][ENDPOINT]["extension"] = "1201"

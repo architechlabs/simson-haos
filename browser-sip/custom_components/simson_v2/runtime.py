@@ -1,5 +1,5 @@
 """Keep call events and notification delivery local to the selected HA site."""
-from asyncio import Lock, sleep
+from asyncio import Lock, gather, sleep
 from collections import OrderedDict
 from datetime import datetime, timezone
 from time import monotonic
@@ -157,6 +157,14 @@ class Site:
         self.hass.bus.async_fire(f"{DOMAIN}_notification", payload)
         async_dispatcher_send(self.hass, self.notification_signal, payload)
 
+    async def notify_devices(self, services, body, event, status):
+        results = await gather(*(self.hass.services.async_call("notify", service, body, blocking=True)
+                                 for service in services), return_exceptions=True)
+        if any(isinstance(result, BaseException) for result in results):
+            self.report_notification(event, "delivery_failed")
+        if any(not isinstance(result, BaseException) for result in results):
+            self.report_notification(event, status)
+
     async def notify(self, event):
         call_id = event["call_id"]
         tag = f"{DOMAIN}_{call_id}"
@@ -168,10 +176,9 @@ class Site:
             current = companion_devices(self.hass).get(user_id, {})
             targets = [current[device][1] for device in device_ids if device in current]
             if targets:
-                await self.hass.services.async_call("notify", "mobile_app", {
-                    "target": targets, "message": "clear_notification", "data": {"tag": tag},
-                }, blocking=True)
-                self.report_notification(event, "clear_requested")
+                await self.notify_devices(targets, {
+                    "message": "clear_notification", "data": {"tag": tag},
+                }, event, "clear_requested")
             return
         route = self.routes.get(event["endpoint_id"])
         if not self.notifications_enabled or not route or route.get("extension") != event["extension"] or call_id in self.deliveries or route["user_id"] not in await active_users(self.hass):
@@ -188,8 +195,7 @@ class Site:
         self.deliveries[call_id] = (route["user_id"], selected)
         query = urlencode({"simson_site": self.site_id, "simson_extension": event["extension"], "simson_call": call_id})
         path = f'{route["dashboard_path"]}?{query}'
-        await self.hass.services.async_call("notify", "mobile_app", {
-            "target": [devices[device][1] for device in selected],
+        await self.notify_devices([devices[device][1] for device in selected], {
             "title": "Incoming Simson call", "message": event["caller"],
             "data": {
                 "tag": tag, "url": path, "clickAction": path, "ttl": 0, "priority": "high",
@@ -197,5 +203,4 @@ class Site:
                 "push": {"interruption-level": "time-sensitive"},
                 "actions": [{"action": "URI", "title": "Open to answer or decline", "uri": path}],
             },
-        }, blocking=True)
-        self.report_notification(event, "requested")
+        }, event, "requested")
