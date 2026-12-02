@@ -257,11 +257,32 @@ class SimsonCardImpl extends HTMLElement {
           const params = new URLSearchParams(location.search);
           const matched = params.get("simson_site") === site.site_id && calls?.find(call => call.state === "ringing" &&
             call.call_id === params.get("simson_call") && call.extension === params.get("simson_extension"));
-          lookup.extension = matched?.extension || (extensions?.length === 1 ? extensions[0] : null);
+          if (Array.isArray(extensions)) {
+            lookup.extensions = extensions;
+            lookup.extension = matched?.extension || (extensions.length === 1 ? extensions[0] : null);
+          }
         }).catch(() => {}).finally(complete);
       }
       if (this._lineLookup?.key === key && !this._lineLookup.done) return;
-      const extension = (this._lineLookup?.key === key && this._lineLookup.extension) || site.browser_extension || "100";
+      const lookup = this._lineLookup?.key === key ? this._lineLookup : null;
+      if (lookup?.extensions && !lookup.extension) {
+        if (!lookup.extensions.length) {
+          this._browserCard?.releaseLine?.();
+          this._browserSetup("Ask your Simson administrator to assign a line to your Home Assistant account.");
+          return;
+        }
+        const select = el("select", { "aria-label": "Your Simson extension", onchange: (event) => {
+          const current = this._lineLookup;
+          if (!current?.extensions?.includes(event.target.value)) return;
+          current.extension = event.target.value;
+          this._renderBrowserPhone();
+        } }, el("option", { value: "" }, "Choose your extension"),
+        lookup.extensions.map((number) => el("option", { value: number }, `Extension ${number}`)));
+        this._browserCard?.releaseLine?.();
+        this._browserSetup("Choose which of your assigned lines to use.", { selector: select });
+        return;
+      }
+      const extension = lookup?.extension || site.browser_extension || "100";
       const phone = this._phones(site.config_entry_id).find(item => item.number === extension && item.enabled && !item.gateway);
       const endpointReady = phone || extension === site.browser_extension && site.browser_endpoint_ready;
       const realm = site.browser_realm || site.sip_realm;

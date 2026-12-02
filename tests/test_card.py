@@ -370,6 +370,39 @@ def test_default_card_discovers_its_own_extension_and_never_rings_a_source_hands
     assert not page.errors, page.errors
 
 
+@pytest.mark.parametrize("extensions", [[], ["1201"], ["1201", "1202"]])
+def test_default_card_only_offers_lines_assigned_to_the_signed_in_user(site, page, extensions):
+    open_page(page, site, cards="simson-card", relay=False)
+    card = impl_ready(page, "simson-card")
+    page.evaluate("""(extensions) => {
+      const host = document.querySelector("simson-card");
+      const states = { ...window.hass.states, "sensor.office_voice": { attributes: {
+        simson_voice: true, config_entry_id: "office", site_id: "22222222-2222-4222-8222-222222222222",
+        site_name: "Office", browser_extension: "100", browser_endpoint_ready: true,
+        sip_realm: "sip.example.net", sip_wss_port: 7443
+      }}};
+      for (const number of ["1201", "1202"]) {
+        states["binary_sensor.line_" + number] = { ...states["binary_sensor.kitchen"], attributes: {
+          ...states["binary_sensor.kitchen"].attributes, simson_extension: number, config_entry_id: "office"
+        }};
+      }
+      host.hass = { ...window.hass, states, user: { id: "current-user" }, connection: {
+        sendMessagePromise(message) {
+          if (message.type === "simson_v2/my_calls") return Promise.resolve({ calls: [], extensions });
+          return Promise.reject(new Error("Unsupported fixture command"));
+        }
+      }};
+    }""", extensions)
+    if not extensions:
+        card.get_by_text("Ask your Simson administrator", exact=False).wait_for()
+        assert card.locator("simson-v2-call-card").count() == 0
+    else:
+        if len(extensions) > 1:
+            card.get_by_label("Your Simson extension").select_option("1202")
+        card.get_by_text(f"Extension {extensions[-1]}", exact=True).wait_for()
+    assert card.get_by_text("Extension 100", exact=True).count() == 0
+
+
 def test_legacy_card_keeps_an_explicit_handset_relay_mode(site, page):
     open_page(page, site, cards="simson-relay-card", relay=True)
     card = impl_ready(page, "simson-relay-card")

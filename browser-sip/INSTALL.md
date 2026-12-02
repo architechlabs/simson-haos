@@ -2,7 +2,7 @@
 
 ## Install and sign in
 
-1. Extract the release ZIP into Home Assistant's configuration directory. The complete `custom_components/simson_v2` directory includes the compiled card bundle.
+1. Extract the combined release ZIP into Home Assistant's configuration directory to install both Simson and the Simson V2 companion together. If Simson is already installed through HACS, use the companion-only ZIP to add just `custom_components/simson_v2`. Restart Home Assistant after installing the files.
 2. Add `/simson-v2/simson-call-card.js` to dashboard resources as a JavaScript module.
 3. For account linking and notifications, provide the Home Assistant Core process with a Fernet key at `/share/simson-v2-private/oauth.key`. Use a private directory and mode `0400` for the file. Keep this directory out of unencrypted backups. The encryption key is separate from the configuration and the encrypted refresh token.
 4. In Home Assistant, open **Settings → Devices & services → Add integration → Simson V2**. Open the Simson sign-in prompt, approve **See your workspace** and **Receive live call events**, then return through My Home Assistant. Choose a workspace you administer and its Simson location.

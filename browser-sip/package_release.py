@@ -6,6 +6,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parent
 COMPONENT = ROOT / "custom_components" / "simson_v2"
+STANDARD = ROOT.parent / "custom_components" / "simson"
 
 
 def main():
@@ -37,6 +38,20 @@ def main():
         for file in sorted(files):
             archive.write(file, file.relative_to(ROOT).as_posix())
     print(path)
+
+    standard_version = json.loads((STANDARD / "manifest.json").read_text(encoding="utf-8"))["version"]
+    combined = dist / f"simson-home-assistant-{standard_version}-companion-{version}.zip"
+    standard_files = [
+        file for file in STANDARD.rglob("*")
+        if file.is_file() and file.suffix in {".py", ".json", ".yaml", ".js", ".png", ".txt"}
+        and not any(part.startswith(".") or part == "__pycache__" for part in file.relative_to(STANDARD).parts)
+    ]
+    with ZipFile(combined, "w", ZIP_DEFLATED, compresslevel=9) as archive:
+        for file in sorted(standard_files):
+            archive.write(file, file.relative_to(ROOT.parent).as_posix())
+        for file in sorted(files):
+            archive.write(file, file.relative_to(ROOT).as_posix())
+    print(combined)
 
 
 if __name__ == "__main__":
