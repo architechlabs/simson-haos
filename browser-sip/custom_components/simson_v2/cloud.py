@@ -150,17 +150,23 @@ async def cloud_get(hass, endpoint, access, maximum=128 << 10):
 
 
 class CallFeed:
-    def __init__(self, site, cipher):
+    def __init__(self, site, cipher=None, *, shared_access=None):
         self.site = site
         self.hass = site.hass
         self.entry = site.entry
         self.cipher = cipher
+        self.shared_access = shared_access
         self.access_token = None
         self.expires = 0
         self.refresh_lock = asyncio.Lock()
         self.tenant_id = self.entry.data["tenant_id"]
 
     async def access(self):
+        if self.shared_access is not None:
+            try:
+                return await self.shared_access()
+            except (ClientError, TimeoutError):
+                raise CloudUnavailable from None
         async with self.refresh_lock:
             if self.expires <= monotonic() + 30:
                 refresh = open_refresh(self.cipher, self.entry.data)
@@ -209,6 +215,8 @@ class CallFeed:
             timeout=ClientTimeout(total=85, sock_read=25),
         ) as response:
             if response.status == 401:
+                if self.shared_access is not None:
+                    raise Reauthorize
                 if used == self.access_token:
                     self.expires = 0
                 raise CloudUnavailable

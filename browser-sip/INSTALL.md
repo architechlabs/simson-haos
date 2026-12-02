@@ -2,6 +2,8 @@
 
 ## Install and sign in
 
+With the combined release, add the **Simson** integration once. Existing Simson locations reuse their current sign-in for notification assignments. Use **Workspace → Integrations → Home Assistant → Call notifications** in the Simson portal to manage the mapping. If you already linked a location under the standalone companion, it continues to use that entry. The steps below apply to standalone companion installations.
+
 1. Extract the combined release ZIP into Home Assistant's configuration directory to install both Simson and the Simson V2 companion together. If Simson is already installed through HACS, use the companion-only ZIP to add just `custom_components/simson_v2`. Restart Home Assistant after installing the files.
 2. Add `/simson-v2/simson-call-card.js` to dashboard resources as a JavaScript module.
 3. For account linking and notifications, provide the Home Assistant Core process with a Fernet key at `/share/simson-v2-private/oauth.key`. Use a private directory and mode `0400` for the file. Keep this directory out of unencrypted backups. The encryption key is separate from the configuration and the encrypted refresh token.

@@ -63,21 +63,50 @@ async def async_setup_entry(hass, entry):
     except Exception:
         hass.data[DOMAIN]["sites"].pop(site.site_id, None)
         raise
-    stream = CallFeed(site, cipher)
+    start_site(hass, entry, site, CallFeed(site, cipher))
+    return True
+
+
+async def async_attach_shared_site(hass, entry, access):
+    """Enable notifications with the existing Simson OAuth session."""
+    if any((candidate.data.get("tenant_id"), candidate.data.get("site_id")) ==
+           (entry.data["tenant_id"], entry.data["site_id"])
+           for candidate in hass.config_entries.async_entries(DOMAIN)):
+        return None
+    sites = hass.data[DOMAIN]["sites"]
+    site_id = entry.data["site_id"]
+    if site_id in sites:
+        return None
+    store = entry_store(hass, entry)
+    checkpoint = await store.async_load()
+    if site_id in sites:
+        return None
+    site = Site(hass, entry, store, checkpoint)
+    sites[site_id] = site
+    start_site(hass, entry, site, CallFeed(site, shared_access=access))
+    return site
+
+
+def start_site(hass, entry, site, stream):
     site.inventory_feed = InventoryFeed(site, stream)
     site.tasks = [
         entry.async_create_background_task(hass, stream.run(), "Simson call events"),
         entry.async_create_background_task(hass, site.inventory_feed.run(), "Simson location presence"),
     ]
     site.schedule_expiry()
-    return True
 
 
 async def async_unload_entry(hass, entry):
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
-    site = entry.runtime_data
-    hass.data[DOMAIN]["sites"].pop(site.site_id, None)
+    await async_detach_site(hass, entry.runtime_data)
+    return True
+
+
+async def async_detach_site(hass, site):
+    sites = hass.data[DOMAIN]["sites"]
+    if sites.get(site.site_id) is site:
+        sites.pop(site.site_id)
     site.stop_expiry()
     tasks = [*site.tasks, *site.notification_tasks]
     for task in tasks:
@@ -87,7 +116,6 @@ async def async_unload_entry(hass, entry):
         await site.flush()
     except OSError:
         LOGGER.warning("Simson could not save the location event checkpoint")
-    return True
 
 
 async def async_remove_entry(hass, entry):
