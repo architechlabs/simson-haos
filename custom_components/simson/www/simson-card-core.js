@@ -80,7 +80,7 @@ function inventory(states) {
       if (entity.startsWith("sensor.") && attrs?.simson_voice && attrs.config_entry_id) locations.push(attrs);
       if (entity.startsWith("binary_sensor.") && attrs?.simson_extension) {
         phones.push({ entryID: attrs.config_entry_id, number: String(attrs.simson_extension), name: attrs.name || "",
-          gateway: !!attrs.gateway, enabled: attrs.enabled !== false, video: attrs.video === true,
+          gateway: !!attrs.gateway, enabled: attrs.enabled !== false, video: attrs.video === true, registrationRealm: attrs.registration_realm,
           online: state.state === "on" ? true : state.state === "off" ? false : null });
       }
     }
@@ -121,10 +121,11 @@ class SimsonCardImpl extends HTMLElement {
   set hass(value) {
     const first = !this._hass;
     const previousStates = this._hass?.states;
+    const sessionChanged = this._hass?.connection !== value?.connection || this._hass?.user?.id !== value?.user?.id;
     this._hass = value;
     if (this._browserCard) {
       this._browserCard.hass = value;
-      if (value?.states !== previousStates) this._scheduleInventoryRefresh();
+      if (sessionChanged || value?.states !== previousStates) this._scheduleInventoryRefresh();
     } else if (first) {
       this._render();
     } else if (value?.states !== previousStates && (this._hasPhoneControls() || this._usesBrowser())) {
@@ -238,10 +239,34 @@ class SimsonCardImpl extends HTMLElement {
         this._browserSetup("Connect a Simson location in Home Assistant to set up this phone.", { needsSettings: true });
         return;
       }
-      const extension = site.browser_extension || "100";
+      const connection = this._hass.connection;
+      const key = JSON.stringify([site.site_id, this._hass.user?.id, location.search]);
+      if (connection?.sendMessagePromise && (this._lineLookup?.key !== key || this._lineLookup.connection !== connection)) {
+        clearTimeout(this._lineLookup?.timer);
+        const lookup = { key, connection };
+        this._lineLookup = lookup;
+        const complete = () => {
+          if (this._lineLookup !== lookup || lookup.done) return;
+          clearTimeout(lookup.timer);
+          lookup.done = true;
+          if (this.isConnected) this._renderBrowserPhone();
+        };
+        lookup.timer = setTimeout(complete, 2_500);
+        connection.sendMessagePromise({ type: "simson_v2/my_calls", site_id: site.site_id }).then(({calls, extensions}) => {
+          if (lookup.done || this._lineLookup !== lookup) return;
+          const params = new URLSearchParams(location.search);
+          const matched = params.get("simson_site") === site.site_id && calls?.find(call => call.state === "ringing" &&
+            call.call_id === params.get("simson_call") && call.extension === params.get("simson_extension"));
+          lookup.extension = matched?.extension || (extensions?.length === 1 ? extensions[0] : null);
+        }).catch(() => {}).finally(complete);
+      }
+      if (this._lineLookup?.key === key && !this._lineLookup.done) return;
+      const extension = (this._lineLookup?.key === key && this._lineLookup.extension) || site.browser_extension || "100";
+      const phone = this._phones(site.config_entry_id).find(item => item.number === extension && item.enabled && !item.gateway);
+      const endpointReady = phone || extension === site.browser_extension && site.browser_endpoint_ready;
       const realm = site.browser_realm || site.sip_realm;
-      if (!site.browser_endpoint_ready || !site.sip_wss_port || !realm) {
-        const unassigned = !site.browser_endpoint_ready;
+      if (!endpointReady || !site.sip_wss_port || !realm) {
+        const unassigned = !endpointReady;
         if (!unassigned && this._browserCard) return;
         const message = unassigned
           ? `Extension ${extension} is waiting for an administrator to assign this screen a line.`
@@ -250,9 +275,10 @@ class SimsonCardImpl extends HTMLElement {
         this._browserSetup(message, { extension, href, needsSettings: unassigned });
         return;
       }
-      config = { extension, realm, registration_realm: site.browser_registration_realm || realm,
+      config = { extension, realm, registration_realm: phone?.registrationRealm || (extension === site.browser_extension ? site.browser_registration_realm : null) || realm,
         websocket: `wss://${realm}:${site.sip_wss_port}`,
-        site_id: site.site_id, keep_connected: true, video_enabled: site.browser_video === true, title: this._config.title || "Simson phone" };
+        site_id: site.site_id, keep_connected: true, video_enabled: phone ? phone.video : site.browser_video === true,
+        transfer_code: site.browser_transfer_code || "", title: this._config.title || "Simson phone" };
     }
     if (!window.isSecureContext) {
       const href = secureDashboard(site?.home_assistant_https_url);
@@ -265,13 +291,13 @@ class SimsonCardImpl extends HTMLElement {
       routes: site && String(config.extension) === site.browser_extension ? site.outbound_routes || [] : [] };
     const key = JSON.stringify(config);
     if (this._browserCard) {
-      if (key === this._browserKey) {
-        this._browserCard.hass = this._hass;
-        this._browserCard.directoryData = directory;
-        return;
+      if (key !== this._browserKey) {
+        this._browserCard.setConfig({ ...config, type: `custom:${this._browserCard.localName}` });
+        this._browserKey = key;
       }
-      this._browserCard = null;
-      this._browserFailed = false;
+      this._browserCard.hass = this._hass;
+      this._browserCard.directoryData = directory;
+      return;
     }
     if (this._browserKey !== key) this._browserFailed = false;
     this._browserKey = key;
@@ -283,6 +309,7 @@ class SimsonCardImpl extends HTMLElement {
     const options = selector ? [...selector.options].map(option => [option.value, option.textContent]) : null;
     const key = JSON.stringify([message, extension, href, admin, networkSettings, options]);
     if (this._setupMessage === key && this.shadowRoot.querySelector(".setup")) return;
+    if (extension && this._browserCard?.config?.extension !== extension) this._browserCard?.releaseLine?.();
     this._browserCard = null;
     this._browserKey = null;
     this._browserFailed = false;

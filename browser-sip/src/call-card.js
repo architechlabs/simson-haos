@@ -1,5 +1,6 @@
 import { dialDestination, outboundRoutes, readConfig } from "./config.js";
 import { idleSnapshot, joinSession, preparePhone } from "./session.js";
+import { credentialScope } from "./browser-credential.js";
 import styles from "./call-card.css";
 
 const template = document.createElement("template");
@@ -8,7 +9,7 @@ template.innerHTML = `
   <ha-card>
     <header>
       <div class="heading"><img class="brand-mark" src="${new URL("brand/icon.png", import.meta.url).href}" alt="" width="36" height="36"><div><h2 id="title"></h2><p id="identity"></p></div></div>
-      <span id="state" class="state" role="status" hidden></span>
+      <div class="header-actions"><span id="state" class="state" role="status" hidden></span><a id="line-settings" href="/config/integrations/integration/simson" hidden>Change extension</a></div>
     </header>
     <section class="card-preview" id="card-preview" hidden>
       <span class="card-icon"><ha-icon id="view-icon" aria-hidden="true"></ha-icon></span>
@@ -27,6 +28,8 @@ template.innerHTML = `
           <label>TURN password<input id="relay-password" type="password" autocomplete="off" maxlength="256"></label>
         </details>
         <label class="choice"><input id="ring" type="checkbox" checked> Ring for incoming calls</label>
+        <label class="choice" id="remember-choice" hidden><input id="remember" type="checkbox" aria-describedby="remember-hint"> Remember on this browser</label>
+        <p class="hint" id="remember-hint" hidden>Use this on a trusted device to reconnect without re-entering your SIP password.</p>
         <button class="primary" type="submit"><ha-icon icon="mdi:phone-check-outline"></ha-icon><span id="connect-label">Connect</span></button>
       </form>
       <form id="dial" hidden>
@@ -42,6 +45,12 @@ template.innerHTML = `
           <button id="video" type="button"><ha-icon icon="mdi:video-outline"></ha-icon>Video call</button>
         </div>
       </form>
+      <details id="people" hidden>
+        <summary>People</summary>
+        <p id="people-status" class="hint" role="status"></p>
+        <div id="people-list" class="directory"></div>
+        <button id="people-refresh" type="button">Refresh people</button>
+      </details>
       <div id="directory">
         <h3 id="contacts-title">Contacts</h3>
         <div class="directory" id="contacts" aria-label="Contacts"></div>
@@ -70,17 +79,23 @@ template.innerHTML = `
         <button id="mute" type="button" aria-pressed="false">Mute</button>
         <button id="end" type="button" class="danger"><ha-icon icon="mdi:phone-hangup"></ha-icon><span>End call</span></button>
       </div>
+      <form id="transfer" hidden>
+        <label>Transfer to extension<input id="transfer-target" inputmode="numeric" pattern="[1-9][0-9]{1,7}" maxlength="8" required></label>
+        <button type="submit">Send transfer request</button>
+      </form>
       <details id="tones" hidden><summary>Keypad tones</summary><div class="keypad" id="keypad"></div></details>
+      <button id="enable-ring" type="button" hidden>Enable ringing sound</button>
       <button id="disconnect" type="button" hidden>Disconnect</button>
     </section>
   </ha-card>`;
 
-const connectionLabels = { offline: "Disconnected", connecting: "Connecting", reconnecting: "Reconnecting", ready: "Ready" };
+const connectionLabels = { offline: "Disconnected", connecting: "Connecting", reconnecting: "Reconnecting", waiting: "Open in another tab", ready: "Ready" };
 const callLabels = { dialing: "Calling", ringing: "Ringing", incoming: "Incoming call", connecting: "Answering", active: "In call", ending: "Ending call" };
 const views = {
   combined: { name: "Simson calls", icon: "mdi:phone-in-talk-outline", description: "Dial, answer and see video in one card." },
   dialer: { name: "Dialer", icon: "mdi:dialpad", description: "Dial SIP extensions for audio or video calls." },
   contacts: { name: "Contacts", icon: "mdi:account-box-multiple-outline", description: "Call frequently used extensions with one tap." },
+  people: { name: "People", icon: "mdi:account-group-outline", description: "Call people assigned to this Simson location." },
   controls: { name: "Call controls", icon: "mdi:phone-outline", description: "Answer, mute and end calls from a separate card." },
   video: { name: "Call video", icon: "mdi:video-outline", description: "Display video from SIP phones and door stations." },
   media: { name: "Door and room media", icon: "mdi:cctv", description: "Preview a Home Assistant camera or control a room media player." },
@@ -98,12 +113,21 @@ class SimsonCallCard extends HTMLElement {
     this.el.password.addEventListener("focus", preparePhone, { once: true });
     this.el["dial-mode"].addEventListener("change", () => this.renderDialMode());
     this.el.dial.addEventListener("submit", (event) => { event.preventDefault(); void this.call(false); });
+    this.el.transfer.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const target = this.el["transfer-target"].value;
+      this.binding?.group.report(this.phone?.transferTo(this.config.transferCode, target) ? "Transfer request sent. Waiting for Simson to switch the call." :
+        "Couldn’t send the transfer request. Check the destination and the active call.");
+    });
     this.el.video.addEventListener("click", () => void this.call(true));
     this.el.answer.addEventListener("click", () => void this.phone?.answer(false));
     this.el["answer-camera"].addEventListener("click", () => void this.phone?.answer(true));
     this.el.mute.addEventListener("click", () => this.phone?.toggleMute());
     this.el.end.addEventListener("click", () => void this.phone?.end());
-    this.el.disconnect.addEventListener("click", () => this.binding?.group.disconnect());
+    this.el.disconnect.addEventListener("click", () => void this.binding?.group.disconnect(this.snapshot.connection !== "waiting"));
+    this.el["enable-ring"].addEventListener("click", () => this.binding?.group.enableRing());
+    this.el.people.addEventListener("toggle", () => { if (this.el.people.open) void this.loadPeople(); });
+    this.el["people-refresh"].addEventListener("click", () => void this.loadPeople());
     this.el.camera.addEventListener("change", () => this.binding?.group.camera(this.el.camera.checked));
     this.el.play.addEventListener("click", () => void this.playMedia());
     this.el.remote.addEventListener("loadeddata", () => this.showFrame());
@@ -116,12 +140,21 @@ class SimsonCallCard extends HTMLElement {
 
   set hass(value) {
     const changed = this.ha?.connection !== value?.connection;
+    const changedUser = this.ha?.user?.id !== value?.user?.id;
     this.ha = value;
+    if (changed || changedUser) this.resetPeople();
+    if (changedUser && this.config?.siteId) {
+      const group = this.binding?.group;
+      this.leaveSession();
+      if (group && group.listeners.size === 0) void group.disconnect();
+      this.attachSession();
+    }
     for (const id of ["camera-entity", "player-entity"]) {
       const card = this.el[id].firstElementChild;
       if (card) card.hass = value;
     }
     if (changed) this.watchPickup();
+    this.el["line-settings"].hidden = !this.config?.siteId || !value?.user?.is_admin;
   }
 
   set directoryData(value) {
@@ -154,6 +187,51 @@ class SimsonCallCard extends HTMLElement {
 
   get phone() { return this.binding?.group.phone; }
 
+  resetPeople() {
+    this.peopleRequest = null;
+    this.el["people-list"].replaceChildren();
+    this.el["people-status"].textContent = "";
+    if (this.el.people.open && this.isConnected) void this.loadPeople();
+  }
+
+  async loadPeople() {
+    const { siteId, extension } = this.config ?? {};
+    const connection = this.ha?.connection;
+    if (!siteId || !connection?.sendMessagePromise || this.el.people.hidden) return;
+    const request = {};
+    this.peopleRequest = request;
+    const status = this.el["people-status"];
+    const list = this.el["people-list"];
+    list.replaceChildren();
+    status.textContent = "Loading people…";
+    try {
+      const { people } = await connection.sendMessagePromise({ type: "simson_v2/people", site_id: siteId, extension });
+      if (this.peopleRequest !== request) return;
+      status.textContent = people.length ? "" : "No other people have an assigned phone at this location.";
+      for (const person of people) {
+        const row = document.createElement("div");
+        row.className = "person-contact";
+        const label = document.createElement("strong");
+        label.textContent = `${person.name} · ${person.extension}`;
+        row.append(label);
+        for (const video of person.video ? [false, true] : [false]) {
+          const button = document.createElement("button");
+          button.type = "button";
+          button.textContent = video ? "Video" : "Audio";
+          button.setAttribute("aria-label", `Call ${person.name}, extension ${person.extension}, with ${video ? "video" : "audio"}`);
+          button.addEventListener("click", () => void this.call(video, person.extension, true));
+          row.append(button);
+        }
+        list.append(row);
+      }
+    } catch (error) {
+      if (this.peopleRequest !== request) return;
+      status.textContent = error?.code === "line_not_assigned" ?
+        "Ask an administrator to assign this extension to your Home Assistant account." :
+        "People are unavailable. Check the Simson V2 companion is linked to this location and retry.";
+    }
+  }
+
   addKeypad() {
     if (this.el.keypad.childElementCount) return;
     for (const tone of "123456789*0#") {
@@ -170,6 +248,7 @@ class SimsonCallCard extends HTMLElement {
     const view = views[this.constructor.view];
     if (input && typeof input === "object" && !Array.isArray(input) && Object.keys(input).every((key) => key === "type")) {
       this.leaveSession();
+      this.el["line-settings"].hidden = true;
       this.config = undefined;
       this.preview = false;
       this.updateNotificationLink();
@@ -186,7 +265,9 @@ class SimsonCallCard extends HTMLElement {
     }
     const config = readConfig(input, view.name);
     if (JSON.stringify(this.config) === JSON.stringify(config)) return;
-    this.leaveSession();
+    const lineChanged = this.config && ["siteId", "extension", "registrationRealm", "websocket", "relay"].some((key) => this.config[key] !== config[key]);
+    if (lineChanged) this.releaseLine();
+    else this.leaveSession();
     this.config = config;
     this.preview = false;
     this.updateNotificationLink();
@@ -196,6 +277,7 @@ class SimsonCallCard extends HTMLElement {
     this.el["card-preview"].hidden = true;
     this.el["live-controls"].hidden = false;
     this.el.state.hidden = false;
+    this.el["line-settings"].hidden = !config.siteId || !this.ha?.user?.is_admin;
     this.el["contacts-title"].hidden = this.constructor.view === "contacts";
     this.el["relay-settings"].hidden = !config.relay;
     this.renderDirectory();
@@ -216,6 +298,7 @@ class SimsonCallCard extends HTMLElement {
     this.el["no-contacts"].hidden = cards.length > 0;
     this.attachSession();
     this.render();
+    this.resetPeople();
   }
 
   getCardSize() { return this.config ? (this.constructor.view === "combined" ? 5 : 3) : 2; }
@@ -233,7 +316,7 @@ class SimsonCallCard extends HTMLElement {
   }
 
   connectedCallback() { this.attachSession(); this.updateNotificationLink(); }
-  disconnectedCallback() { this.preview = false; this.stopPickupWatch(); this.leaveSession(); this.renderExternalMedia(); }
+  disconnectedCallback() { this.preview = false; this.stopPickupWatch(); this.leaveSession(); this.resetPeople(); this.renderExternalMedia(); }
 
   updateNotificationLink() {
     const params = new URLSearchParams(location.search);
@@ -332,7 +415,9 @@ class SimsonCallCard extends HTMLElement {
   attachSession() {
     if (this.isConnected && this.config && !this.binding) {
       try {
-        this.binding = joinSession(this.config, this.constructor.view, this.receive);
+        this.scope = credentialScope(this.config, this.ha?.user?.id);
+        this.binding = joinSession(this.config, this.constructor.view, this.receive, this.scope);
+        this.render();
       } catch (error) {
         this.render({ ...idleSnapshot, message: error.message }, { primary: true, media: false, shareCamera: false });
         this.el.login.hidden = true;
@@ -344,8 +429,15 @@ class SimsonCallCard extends HTMLElement {
     const binding = this.binding;
     this.binding = null;
     for (const id of ["password", "relay-user", "relay-password"]) this.el[id].value = "";
+    this.el.remember.checked = false;
     this.render(idleSnapshot);
     binding?.leave();
+  }
+
+  releaseLine() {
+    const group = this.binding?.group;
+    this.leaveSession();
+    if (group?.config.siteId && group.listeners.size === 0) void group.disconnect();
   }
 
   async connect() {
@@ -362,7 +454,7 @@ class SimsonCallCard extends HTMLElement {
     this.el.password.value = "";
     this.el["relay-user"].value = "";
     this.el["relay-password"].value = "";
-    await this.binding.group.connect(password, iceServers, this.el.ring.checked);
+    await this.binding.group.connect(password, iceServers, this.el.ring.checked, this.el.remember.checked);
   }
 
   renderDialMode() {
@@ -421,6 +513,7 @@ class SimsonCallCard extends HTMLElement {
 
   render(snapshot = this.snapshot, access = this.viewAccess) {
     const previous = this.snapshot.call?.phase;
+    if (snapshot.remembered !== this.snapshot.remembered) this.el.remember.checked = Boolean(snapshot.remembered);
     this.snapshot = snapshot;
     this.viewAccess = access;
     const { call, connection, message, local, remote } = snapshot;
@@ -432,19 +525,30 @@ class SimsonCallCard extends HTMLElement {
     const active = call?.phase === "active";
     this.el.state.textContent = connectionLabels[connection];
     this.el.state.dataset.ready = String(ready);
-    const notification = this.notificationLink && !this.pickupID && primary && !call && connection !== "ready" ? "Connect your extension to check for a call." : "";
+    const notification = connection === "waiting" ? "This extension is connected in another tab. Close or disconnect that tab to use this one." :
+      this.notificationLink && !this.pickupID && primary && !call && connection === "offline" ? "Connect your extension to check for a call." : "";
     this.el.notice.hidden = !primary || !(message || notification);
     this.el.notice.textContent = primary ? message || notification : "";
     this.el.login.hidden = !primary || connection !== "offline";
+    this.el["remember-choice"].hidden = !this.scope;
+    this.el["remember-hint"].hidden = !this.scope;
     this.el.login.querySelector("button[type=submit]").disabled = !secure;
     this.el["registration-hint"].textContent = secure ?
       `Dial ${this.config?.extension} from another Simson phone to reach this screen while it is connected.` :
       "Open Home Assistant over HTTPS to use this screen’s microphone and camera.";
     this.el.dial.hidden = !ready || !!call || !["combined", "dialer"].includes(view);
+    const showPeople = Boolean(ready && !call && this.config?.siteId && ["combined", "people"].includes(view));
+    const openingPeople = showPeople && this.el.people.hidden;
+    this.el.people.hidden = !showPeople;
+    if (openingPeople && view === "people" && !this.el.people.open) this.el.people.open = true;
+    else if (openingPeople && this.el.people.open) void this.loadPeople();
     this.el.camera.checked = shareCamera;
     this.renderCameraChoice();
     this.el.directory.hidden = !ready || !!call || view !== "contacts" && (view !== "combined" || this.config?.contacts.length === 0);
-    this.el.disconnect.hidden = !primary || connection === "offline" || !!call;
+    this.el.disconnect.hidden = !primary || connection === "offline" && !snapshot.remembered || !!call;
+    this.el.disconnect.textContent = connection === "waiting" ? "Cancel waiting" : snapshot.remembered ? "Disconnect and forget" : "Disconnect";
+    const group = this.binding?.group;
+    this.el["enable-ring"].hidden = !primary || !ready || !!call || !group?.ringEnabled || group.audio?.state === "running" || !globalThis.AudioContext;
     this.el["call-meta"].hidden = !call || !primary && !media;
     const idleMessage = connection !== "ready" && !primary ? "Connect this extension from its call controls." :
       !call && ready && view === "video" ? "Video appears here during a video call." :
@@ -464,6 +568,8 @@ class SimsonCallCard extends HTMLElement {
     this.el.mute.setAttribute("aria-pressed", String(call?.muted ?? false));
     this.el.mute.textContent = call?.muted ? "Unmute" : "Mute";
     this.el.tones.hidden = !active || !primary;
+    this.el.transfer.hidden = !active || !call.outgoing || !primary || !this.config?.transferCode;
+    if (!active) this.el["transfer-target"].value = "";
     if (active && primary) this.addKeypad();
     if (!active) this.el.tones.open = false;
     const visibleLocal = media && local?.getVideoTracks().length > 0;
@@ -495,6 +601,7 @@ for (const [type, view] of [
   ["simson-v2-call-card", "combined"],
   ["simson-v2-dialer-card", "dialer"],
   ["simson-v2-contacts-card", "contacts"],
+  ["simson-v2-people-card", "people"],
   ["simson-v2-controls-card", "controls"],
   ["simson-v2-video-card", "video"],
   ["simson-v2-media-card", "media"],

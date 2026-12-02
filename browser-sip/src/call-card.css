@@ -5,6 +5,8 @@ ha-card { display: block; overflow: clip; background: var(--card-background-colo
 header, section { padding: 16px; }
 header { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; border-bottom: 1px solid var(--divider-color, #e4e8ea); }
 .heading { display: flex; align-items: center; min-width: 0; gap: 10px; }
+.header-actions { display: grid; justify-items: end; gap: 4px; text-align: end; }
+#line-settings { display: grid; place-items: center; min-height: 24px; color: var(--link-text-color, var(--primary-color, #174cc2)); font-size: 12px; }
 .brand-mark { display: block; flex: none; border-radius: 9px; }
 .card-preview { grid-template-columns: 32px minmax(0, 1fr); align-items: center; gap: 10px; }
 .card-icon { display: grid; place-items: center; width: 32px; aspect-ratio: 1; border-radius: 8px; color: var(--primary-color, #174cc2); background: color-mix(in srgb, currentColor 10%, transparent); --mdc-icon-size: 18px; }
@@ -25,7 +27,7 @@ button.primary { color: var(--text-primary-color, white); background: var(--prim
 button.danger { border-color: var(--error-color, #b42318); color: var(--error-color, #b42318); }
 button:hover:not(:disabled) { filter: brightness(.92); }
 button:disabled { opacity: .55; cursor: default; }
-button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--primary-color, #174cc2); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--primary-color, #174cc2); outline-offset: 2px; }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .choice { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; justify-self: start; }
 .notice { font-size: 13px; margin: 0; color: var(--secondary-text-color, #535a60); line-height: 1.45; }
@@ -35,6 +37,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .pickup p { margin: 3px 0 0; color: var(--secondary-text-color, #535a60); font-size: 13px; }
 .pickup p:empty { display: none; }
 .directory { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 132px), 1fr)); gap: 8px; }
+#people > :not(summary) { margin-block-start: 10px; }
+.person-contact { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px; border: 1px solid var(--divider-color, #ccd2d6); border-radius: 8px; }
+.person-contact strong { flex-basis: 100%; font-size: 13px; overflow-wrap: anywhere; }
 #directory h3 { font: inherit; font-size: 13px; font-weight: 650; margin: 0 0 8px; }
 #directory > .hint { margin-block-start: 8px; }
 .contact { min-width: 0; align-items: flex-start; flex-direction: column; min-height: 56px; text-align: start; }

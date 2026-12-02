@@ -38,7 +38,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry) -> bo
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     coordinator.streamer.start()
     entry.async_on_unload(coordinator.streamer.stop)
+    entry.async_on_unload(entry.add_update_listener(_async_update_options))
     return True
+
+
+async def _async_update_options(_hass: HomeAssistant, entry: SimsonConfigEntry) -> None:
+    """Publish changes to the selected card extension without reconnecting OAuth."""
+    entry.runtime_data.coordinator.async_update_listeners()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SimsonConfigEntry) -> bool:

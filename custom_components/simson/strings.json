@@ -234,8 +234,12 @@
         "data": {
           "default_extension": "Default calling phone (extension number)",
           "browser_extension": "Home Assistant phone extension",
+          "browser_transfer_code": "Transfer shortcode (optional)",
           "scan_interval_idle": "Refresh every (seconds) when idle",
           "scan_interval_active": "Refresh every (seconds) during a call"
+        },
+        "data_description": {
+          "browser_extension": "Choose an enabled SIP extension in this Simson location. This is the number other phones dial to ring the dashboard."
         }
       }
     }

@@ -15,7 +15,7 @@ from homeassistant.helpers.selector import SelectOptionDict, SelectSelector, Sel
 
 from .api import SimsonApi, SimsonError
 from .const import (
-    API_BASE, CONF_BROWSER_EXTENSION, CONF_DEFAULT_EXTENSION, CONF_SCAN_ACTIVE, CONF_SCAN_IDLE,
+    API_BASE, CONF_BROWSER_EXTENSION, CONF_BROWSER_TRANSFER_CODE, CONF_DEFAULT_EXTENSION, CONF_SCAN_ACTIVE, CONF_SCAN_IDLE,
     CONF_SITE_ID, CONF_SITE_NAME, CONF_TENANT_ID, CONF_TENANT_NAME, DEFAULT_BROWSER_EXTENSION, DOMAIN,
 )
 from .oauth import SimsonOAuth2Implementation
@@ -38,6 +38,8 @@ class SimsonOptionsFlow(OptionsFlow):
         schema = vol.Schema({
             vol.Required(CONF_BROWSER_EXTENSION, default=current.get(CONF_BROWSER_EXTENSION, DEFAULT_BROWSER_EXTENSION)):
                 vol.All(str, vol.Match(r"^[1-9][0-9]{1,7}$")),
+            vol.Optional(CONF_BROWSER_TRANSFER_CODE, description={"suggested_value": current.get(CONF_BROWSER_TRANSFER_CODE, "")}):
+                vol.All(str, vol.Match(r"^(?:\*[0-9]{1,4})?\Z")),
             vol.Optional(CONF_DEFAULT_EXTENSION, description={"suggested_value": current.get(CONF_DEFAULT_EXTENSION)}): str,
             vol.Optional(CONF_SCAN_IDLE, default=current.get(CONF_SCAN_IDLE, 30)): vol.All(vol.Coerce(int), vol.Range(min=10, max=600)),
             vol.Optional(CONF_SCAN_ACTIVE, default=current.get(CONF_SCAN_ACTIVE, 4)): vol.All(vol.Coerce(int), vol.Range(min=2, max=60)),

@@ -1,9 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { joinSession } from "../src/session.js";
+import { BrowserPhone } from "../src/browser-phone.js";
 
 globalThis.location = { origin: "https://home.fixture.invalid" };
 const line = { realm: "voice.fixture.invalid", extension: "201", websocket: "wss://voice.fixture.invalid:7443/", relay: "" };
+
+test("a rejected renewal gets one fresh-transport retry before asking for credentials", () => {
+  const phone = new BrowserPhone(line, () => {});
+  phone.ua = { isConnected: () => true };
+  phone.registerer = {};
+  let retries = 0;
+  let message;
+  phone.reconnect = () => { retries += 1; };
+  phone.close = (reason) => { message = reason; };
+  phone.registrationAccepted();
+  phone.registrationRejected(403);
+  assert.equal(retries, 1);
+  assert.equal(phone.replaceTransport, true);
+  assert.equal(message, undefined);
+  phone.registrationRejected(403);
+  assert.equal(retries, 1);
+  assert.match(message, /Try your current SIP password first/);
+});
 
 test("split cards share one call, with one controller and one media player", (t) => {
   const dock = new Map();

@@ -2,6 +2,7 @@ import { Invitation, Inviter, Registerer, RegistererState, SessionState, UserAge
 import { sipDestination } from "./config.js";
 
 const retryDelays = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
+const foregroundRefreshAge = 60_000;
 const audioConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
 const videoConstraints = { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 20, max: 24 } };
 const managedStun = "stun:stun.cloudflare.com:3478";
@@ -87,20 +88,38 @@ const messages = {
   603: "The call was declined.",
 };
 
+// SIP.js invokes register() itself for renewals and retries after Min-Expires.
+// Observe those responses as well as explicit registration after a reconnect.
+export class PhoneRegisterer extends Registerer {
+  constructor(ua, requestDelegate) {
+    super(ua, { expires: 180, refreshFrequency: 65 });
+    this.phoneDelegate = requestDelegate;
+  }
+
+  register(options) {
+    return super.register({ ...options, requestDelegate: this.phoneDelegate });
+  }
+}
+
 export class BrowserPhone {
-  constructor(config, publish, iceServers = []) {
+  constructor(config, publish, iceServers = [], restoredLogin = false) {
     this.config = config;
     this.publish = publish;
     this.iceServers = browserIceServers(config.siteId, iceServers);
+    this.restoredLogin = restoredLogin;
     this.connection = "offline";
     this.call = null;
     this.retry = 0;
     this.closed = false;
     this.resumeNetwork = () => {
-      if (this.connection === "reconnecting" && !this.reconnectRunning) {
+      if (this.closed || this.reconnectRunning || navigator.onLine === false) return;
+      if (this.connection === "reconnecting" && Date.now() >= (this.retryNotBefore ?? 0)) {
         clearTimeout(this.timer);
         this.timer = undefined;
         this.reconnect(true);
+      } else if (this.connection === "ready" && Date.now() - Math.max(this.lastAccepted ?? 0, this.lastProbe ?? 0) >= foregroundRefreshAge) {
+        this.lastProbe = Date.now();
+        void this.register();
       }
     };
     this.resumeVisible = () => { if (document.visibilityState === "visible") this.resumeNetwork(); };
@@ -113,7 +132,7 @@ export class BrowserPhone {
     this.publish({
       connection: this.connection,
       message: this.message ?? "",
-      call: call ? { phase: call.phase, peer: call.peer, video: call.video, muted: call.muted } : null,
+      call: call ? { phase: call.phase, peer: call.peer, video: call.video, muted: call.muted, outgoing: call.outgoing } : null,
       local: handler?.localMediaStream,
       remote: handler?.remoteMediaStream,
     });
@@ -140,24 +159,25 @@ export class BrowserPhone {
       }, Boolean(this.config.siteId)),
       delegate: {
         onConnect: () => { if (!this.closed && this.registerer) void this.register(); },
-        onDisconnect: () => { if (!this.closed) this.reconnect(); },
+        onDisconnect: () => { if (!this.closed && !this.reconnectRunning) this.reconnect(); },
         onInvite: (invite) => this.incoming(invite),
       },
     });
-    this.registerer = new Registerer(this.ua, { expires: 180 });
+    this.registerer = new PhoneRegisterer(this.ua, {
+      onAccept: () => this.registrationAccepted(),
+      onReject: ({ message }) => this.registrationRejected(message.statusCode),
+      onRedirect: () => this.reconnect(),
+    });
     this.registerer.stateChange.addListener((state) => {
       if (this.closed) return;
-      if (state === RegistererState.Registered) {
-        clearTimeout(this.timer);
-        this.timer = undefined;
-        this.retry = 0;
-        this.update({ connection: "ready", message: "" });
-      } else if (state === RegistererState.Unregistered && this.connection === "ready") {
+      if (state === RegistererState.Unregistered && this.connection === "ready") {
         this.reconnect();
       }
     });
     this.update({ connection: "connecting", message: "" });
     globalThis.addEventListener("online", this.resumeNetwork);
+    globalThis.addEventListener("focus", this.resumeNetwork);
+    globalThis.addEventListener("pageshow", this.resumeNetwork);
     document.addEventListener("visibilitychange", this.resumeVisible);
     try {
       await this.ua.start();
@@ -169,23 +189,45 @@ export class BrowserPhone {
   async register() {
     if (this.closed || this.registerPending) return;
     this.registerPending = true;
-    this.update({ connection: "connecting", message: "" });
     try {
-      await this.registerer.register({
-        requestDelegate: { onReject: ({ message }) => {
-          if (this.closed) return;
-          if ([401, 403, 404, 407].includes(message.statusCode)) {
-            void this.close("SIP login was rejected. Check the extension and password.");
-          } else {
-            this.reconnect();
-          }
-        } },
-      });
+      await this.registerer.register();
     } catch {
       if (!this.closed) this.reconnect();
     } finally {
       this.registerPending = false;
     }
+  }
+
+  registrationAccepted() {
+    if (this.closed || !this.ua.isConnected()) return;
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.retry = 0;
+    this.retryNotBefore = 0;
+    this.retriedRejectedRenewal = false;
+    this.replaceTransport = false;
+    this.lastAccepted = Date.now();
+    this.update({ connection: "ready", message: "" });
+  }
+
+  registrationRejected(status) {
+    if (this.closed) return;
+    if ([401, 403, 407].includes(status)) {
+      if ((!this.lastAccepted && !this.restoredLogin) || this.retriedRejectedRenewal) {
+        void this.close("The SIP server rejected this login. Try your current SIP password first. Ask your administrator to check access if it still fails.");
+        return;
+      }
+      this.retriedRejectedRenewal = true;
+      this.replaceTransport = true;
+      this.retryNotBefore = Date.now() + 5_000;
+    }
+    const retryAfter = this.registerer.retryAfter;
+    if (retryAfter > 0) this.retryNotBefore = Date.now() + Math.min(retryAfter, 86_400) * 1_000;
+    if (status === 408) this.replaceTransport = true;
+    // SIP.js announces Unregistered before delivering the final response.
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.reconnect();
   }
 
   reconnect(immediate = false) {
@@ -198,6 +240,11 @@ export class BrowserPhone {
       if (navigator.onLine === false) { this.reconnect(); return; }
       this.reconnectRunning = true;
       try {
+        if (this.replaceTransport && !this.call && this.ua.isConnected()) {
+          this.replaceTransport = false;
+          await this.ua.transport.disconnect();
+        }
+        if (this.closed) return;
         if (!this.ua.isConnected()) await this.ua.reconnect();
         else await this.register();
       } catch {
@@ -205,11 +252,11 @@ export class BrowserPhone {
       } finally {
         this.reconnectRunning = false;
       }
-    }, immediate ? 0 : retryDelays[attempt] * (1 + Math.random() * .2));
+    }, Math.max((this.retryNotBefore ?? 0) - Date.now(), immediate ? 0 : retryDelays[attempt] * (1 + Math.random() * .2)));
   }
 
   bind(session, phase, peer, video, options) {
-    const call = { session, phase, peer, video, muted: false };
+    const call = { session, phase, peer, video, muted: false, outgoing: phase === "dialing" };
     this.call = call;
     session.sessionDescriptionHandlerOptionsReInvite = options;
     session.delegate = { onSessionDescriptionHandler: (handler) => {
@@ -324,13 +371,21 @@ export class BrowserPhone {
     }
   }
 
+  transferTo(code, destination) {
+    if (this.call?.phase !== "active" || !this.call.outgoing || !/^\*[0-9]{1,4}$/.test(code) || !/^[1-9][0-9]{1,7}$/.test(destination) || destination === this.config.extension) return false;
+    const handler = this.call.session.sessionDescriptionHandler;
+    return handler?.sendDtmf(code + destination, { duration: 160, interToneGap: 90 }) === true;
+  }
+
   async close(message = "") {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.timer);
     globalThis.removeEventListener("online", this.resumeNetwork);
+    globalThis.removeEventListener("focus", this.resumeNetwork);
+    globalThis.removeEventListener("pageshow", this.resumeNetwork);
     document.removeEventListener("visibilitychange", this.resumeVisible);
-    this.update({ call: null, connection: "offline", message });
     await this.ua?.stop().catch(() => {});
+    this.update({ call: null, connection: "offline", message });
   }
 }

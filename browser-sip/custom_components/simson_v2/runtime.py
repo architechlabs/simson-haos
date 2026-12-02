@@ -193,7 +193,9 @@ class Site:
             "title": "Incoming Simson call", "message": event["caller"],
             "data": {
                 "tag": tag, "url": path, "clickAction": path, "ttl": 0, "priority": "high",
-                "actions": [{"action": "URI", "title": "Open call", "uri": path}],
+                "persistent": True, "sticky": True,
+                "push": {"interruption-level": "time-sensitive"},
+                "actions": [{"action": "URI", "title": "Open to answer or decline", "uri": path}],
             },
         }, blocking=True)
         self.report_notification(event, "requested")

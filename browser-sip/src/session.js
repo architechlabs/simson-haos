@@ -1,3 +1,5 @@
+import { forgetCredential, hasCredential, loadCredential, saveCredential } from "./browser-credential.js";
+
 const sessions = new Map();
 export const idleSnapshot = Object.freeze({ connection: "offline", call: null, message: "" });
 let phoneModule;
@@ -18,12 +20,12 @@ function loadPhone() {
 
 export function preparePhone() { void loadPhone().catch(() => {}); }
 
-function keyFor(config) {
+function lineKey(config) {
   return JSON.stringify([location.origin, config.registrationRealm ?? config.realm, config.extension]);
 }
 
-export function joinSession(config, view, listener) {
-  const key = keyFor(config);
+export function joinSession(config, view, listener, scope = "") {
+  const key = JSON.stringify([lineKey(config), scope]);
   let group = sessions.get(key);
   if (group && (group.config.websocket !== config.websocket || group.config.relay !== config.relay)) {
     if (group.listeners.size) throw new Error("Use the same WebSocket and relay settings on cards that share an extension.");
@@ -32,13 +34,14 @@ export function joinSession(config, view, listener) {
     group = null;
   }
   if (!group) {
-    group = new SessionGroup(config, () => sessions.delete(key));
+    group = new SessionGroup(config, scope, () => { if (sessions.get(key) === group) sessions.delete(key); });
     sessions.set(key, group);
   }
   clearTimeout(group.releaseTimer);
   group.listeners.set(listener, { view, keepConnected: config.keepConnected === true });
   group.keepConnected = [...group.listeners.values()].some((participant) => participant.keepConnected);
   group.publish();
+  void group.restore();
   return {
     group,
     leave() {
@@ -52,8 +55,9 @@ export function joinSession(config, view, listener) {
 }
 
 class SessionGroup {
-  constructor(config, remove) {
+  constructor(config, scope, remove) {
     this.config = config;
+    this.scope = scope;
     this.remove = remove;
     this.listeners = new Map();
     this.snapshot = idleSnapshot;
@@ -73,6 +77,7 @@ class SessionGroup {
 
   publish(snapshot = this.snapshot) {
     const previous = this.snapshot;
+    snapshot = { ...snapshot, remembered: Boolean(this.remembered) };
     this.snapshot = snapshot;
     if (previous.connection !== snapshot.connection || previous.call?.phase !== snapshot.call?.phase ||
         previous.call?.muted !== snapshot.call?.muted) {
@@ -100,21 +105,73 @@ class SessionGroup {
     this.publish();
   }
 
-  async connect(password, iceServers, ring) {
-    if (this.phone || this.connectAttempt) return;
+  async restore() {
+    if (!this.scope || this.restoreAttempted) return;
+    this.restoreAttempted = true;
+    try {
+      if (!await hasCredential(this.scope) || this.phone || this.connectAttempt || this.stopping || !this.listeners.size) return;
+      this.remembered = true;
+      await this.start(() => loadCredential(this.scope), { restored: true });
+    } catch {
+      this.report("The saved SIP login couldn’t be opened. Enter your current SIP password to reconnect.");
+    }
+  }
+
+  connect(password, iceServers, ring, remember = false) {
+    if (!this.phone && !this.connectAttempt && !this.stopping && ring) this.enableRing();
+    return this.start(async () => ({ password, iceServers, ring }), { remember });
+  }
+
+  async start(getCredential, options) {
+    if (this.phone || this.connectAttempt || this.stopping) return;
     if (!globalThis.isSecureContext || !navigator.mediaDevices?.getUserMedia || !globalThis.RTCPeerConnection) {
       this.report("Open Home Assistant over HTTPS to use microphone and video.");
       return;
     }
-    if (ring && globalThis.AudioContext) {
-      try {
-        this.audio = new AudioContext();
-        void this.audio.resume().catch(() => {});
-      } catch { this.audio = null; }
-    }
-    const attempt = {};
+    const attempt = { controller: new AbortController() };
     this.connectAttempt = attempt;
     this.publish({ ...idleSnapshot, connection: "connecting" });
+    const run = async () => {
+      if (this.connectAttempt !== attempt) return;
+      try {
+        const credential = await getCredential();
+        if (this.connectAttempt !== attempt) return;
+        if (!credential) {
+          this.remembered = false;
+          this.publish(idleSnapshot);
+          return;
+        }
+        await this.openPhone(attempt, credential, options);
+      } catch {
+        if (this.connectAttempt === attempt) this.publish({ ...idleSnapshot, message: "The saved SIP login couldn’t be opened. Enter your current SIP password to reconnect." });
+      } finally {
+        if (this.connectAttempt === attempt) this.connectAttempt = null;
+      }
+    };
+    // A Simson line has one registrar binding. Another tab must wait rather
+    // than replace that binding with a different WebSocket contact.
+    if (!this.config.keepConnected || !navigator.locks) return run();
+    const name = `simson:phone:${lineKey(this.config)}`;
+    const hold = async () => {
+      const released = new Promise((resolve) => { attempt.release = resolve; });
+      await run();
+      if (this.activeAttempt === attempt || attempt.closing) await released;
+    };
+    try {
+      await navigator.locks.request(name, { ifAvailable: true }, async (lock) => {
+        if (lock) return hold();
+        if (this.connectAttempt === attempt) this.publish({ ...idleSnapshot, connection: "waiting" });
+      });
+      if (this.connectAttempt === attempt) await navigator.locks.request(name, { signal: attempt.controller.signal }, hold);
+    } catch {
+      if (this.connectAttempt === attempt) {
+        this.connectAttempt = null;
+        this.publish({ ...idleSnapshot, message: "Couldn’t open this phone. Try connecting again." });
+      }
+    }
+  }
+
+  async openPhone(attempt, credential, { remember, restored }) {
     let BrowserPhone;
     try {
       ({ BrowserPhone } = await loadPhone());
@@ -128,31 +185,75 @@ class SessionGroup {
     }
     if (this.connectAttempt !== attempt) return;
     this.connectAttempt = null;
+    this.activeAttempt = attempt;
+    let pending = remember && this.scope ? credential : null;
     const phone = new BrowserPhone(this.config, (snapshot) => {
       if (this.phone !== phone) return;
       if (phone.closed) {
         this.phone = null;
+        this.activeAttempt = null;
+        attempt.release?.();
+        pending = null;
         this.releaseAudio();
         if (!this.listeners.size) this.releaseWhenIdle();
       }
       this.publish(snapshot);
-    }, iceServers);
+      if (snapshot.connection === "ready" && pending) {
+        const accepted = pending;
+        pending = null;
+        this.storageWrite = saveCredential(this.scope, accepted).then(() => {
+          this.remembered = true;
+          if (!this.stopping) this.publish();
+        }).catch(() => {
+          if (this.phone === phone && !this.stopping) this.report("Connected for now. This browser couldn’t save the SIP login.");
+        });
+      }
+    }, credential.iceServers, restored);
+    this.ringEnabled = Boolean(credential.ring);
     this.phone = phone;
     try {
-      await phone.connect(password);
+      await phone.connect(credential.password);
     } catch {
       await phone.close("Check the SIP password and try connecting again.");
     }
   }
 
-  disconnect() {
+  async disconnect(forget = false) {
+    if (this.stopping) return;
+    this.stopping = true;
+    this.connectAttempt?.controller.abort();
     this.connectAttempt = null;
+    const attempt = this.activeAttempt;
+    if (attempt) attempt.closing = true;
+    this.activeAttempt = null;
     const phone = this.phone;
     this.phone = null;
-    if (phone) void phone.close();
     this.shareCamera = false;
     this.releaseAudio();
-    this.publish(idleSnapshot);
+    let message = "";
+    try {
+      if (forget && this.scope && (this.remembered || this.storageWrite)) {
+        await this.storageWrite;
+        await forgetCredential(this.scope);
+        this.remembered = false;
+      }
+    } catch {
+      message = "This browser couldn’t remove the saved SIP login. Clear this site’s browser data to remove it.";
+    } finally {
+      await Promise.resolve(phone?.close()).catch(() => {});
+      attempt?.release?.();
+      this.stopping = false;
+      this.publish({ ...idleSnapshot, message });
+    }
+  }
+
+  enableRing() {
+    if (!globalThis.AudioContext) return;
+    try {
+      const audio = this.audio ?? new AudioContext();
+      this.audio = audio;
+      void audio.resume().catch(() => {}).then(() => { if (this.audio === audio) this.publish(); });
+    } catch { /* Calling remains available if the browser blocks ringing audio. */ }
   }
 
   releaseAudio() {

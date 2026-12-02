@@ -120,11 +120,97 @@ def check_media_panel(page):
     card.evaluate("element => element.remove()")
 
 
+def check_managed_registration(page, origin):
+    def open_card(tab, user="fixture-user"):
+        tab.goto(origin)
+        tab.evaluate("""async (user) => {
+            await customElements.whenDefined('simson-v2-call-card');
+            const card = document.createElement('simson-v2-call-card');
+            card.hass = {user: {id: user}};
+            card.setConfig({realm: 'voice.fixture.invalid', websocket: 'wss://voice.fixture.invalid:17443',
+                extension: '1040', site_id: '33333333-3333-4333-8333-333333333333', keep_connected: true});
+            document.querySelector('main').append(card);
+        }""", user)
+
+    open_card(page)
+    page.get_by_label("SIP password").fill("fixture_only_long_sip_password_1234567890")
+    page.get_by_label("Ring for incoming calls").uncheck()
+    page.get_by_label("Remember on this browser").check()
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.get_by_role("button", name="Disconnect and forget")).to_be_visible(timeout=12_000)
+    page.evaluate("""() => {
+        const card = document.querySelector('simson-v2-call-card');
+        card.hass = {user: {id: 'fixture-user'}, connection: {sendMessagePromise: async (request) => {
+            if (request.type !== 'simson_v2/people' || request.extension !== '1040') throw Error('Unexpected roster request');
+            return {people: [{name:'Reception',extension:'100', video:true}, {name:'Audio desk',extension:'1042',video:false}]};
+        }}};
+    }""")
+    page.locator("#people summary").click()
+    expect(page.get_by_role("button", name="Call Reception, extension 100, with video")).to_be_visible()
+    expect(page.get_by_role("button", name="Call Audio desk, extension 1042, with audio")).to_be_visible()
+    expect(page.get_by_role("button", name="Call Audio desk, extension 1042, with video")).to_have_count(0)
+    ready_again = """(at) => {
+        const phone = document.querySelector('simson-v2-call-card').phone;
+        return phone?.lastAccepted > at && phone.connection === 'ready';
+    }"""
+    accepted = page.evaluate("document.querySelector('simson-v2-call-card').phone.lastAccepted")
+    page.evaluate("document.querySelector('simson-v2-call-card').phone.registerer.register().then(() => null)")
+    page.wait_for_function(ready_again, arg=accepted, timeout=10_000)
+    accepted = page.evaluate("document.querySelector('simson-v2-call-card').phone.lastAccepted")
+    page.evaluate("""async () => {
+        const phone = document.querySelector('simson-v2-call-card').phone;
+        await phone.ua.transport.disconnect();
+    }""")
+    page.wait_for_function(ready_again, arg=accepted, timeout=10_000)
+
+    other = page.context.new_page()
+    register_statuses = []
+
+    def observe_registration(socket):
+        def status(frame):
+            if not isinstance(frame, str) or not re.search(r"(?im)^CSeq:\s*\d+ REGISTER\s*$", frame):
+                return
+            match = re.match(r"SIP/2.0 (\d{3}) ", frame)
+            if match:
+                register_statuses.append(int(match[1]))
+        socket.on("framereceived", status)
+
+    other.on("websocket", observe_registration)
+    open_card(other, "another-fixture-user")
+    expect(other.get_by_label("SIP password")).to_be_visible()
+    open_card(other)
+    expect(other.locator("#state")).to_have_text("Open in another tab", timeout=10_000)
+    page.close()
+    try:
+        expect(other.locator("#state")).to_have_text("Ready", timeout=12_000)
+    except AssertionError as error:
+        raise AssertionError(f"Tab takeover failed. SIP REGISTER statuses {register_statuses}. {other.locator('#notice').text_content()}") from error
+    expect(other.get_by_label("SIP password")).to_be_hidden()
+    other.evaluate("""() => {
+        const card = document.querySelector('simson-v2-call-card');
+        window.previousPhone = card.phone;
+        card.setConfig({realm: 'voice.fixture.invalid', websocket: 'wss://voice.fixture.invalid:17443',
+            extension: '100', site_id: '33333333-3333-4333-8333-333333333333', keep_connected: true});
+    }""")
+    expect(other.locator("#identity")).to_have_text("Extension 100")
+    expect(other.get_by_label("SIP password")).to_be_visible()
+    other.wait_for_function("window.previousPhone?.closed === true")
+    open_card(other)
+    expect(other.locator("#state")).to_have_text("Ready", timeout=12_000)
+    other.get_by_role("button", name="Disconnect and forget").click()
+    expect(other.locator("#state")).to_have_text("Disconnected", timeout=10_000)
+    open_card(other)
+    expect(other.get_by_label("SIP password")).to_be_visible()
+    assert not other.get_by_label("Remember on this browser").is_checked()
+    other.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixture-address", required=True)
     parser.add_argument("--fixture-cert-pin", required=True)
     parser.add_argument("--native-doorphone", action="store_true")
+    parser.add_argument("--registration-only", action="store_true")
     parser.add_argument("--carrier-signal", type=Path)
     args = parser.parse_args()
     address = ipaddress.IPv4Address(args.fixture_address)
@@ -149,6 +235,13 @@ def main():
             ])
             contexts = [browser.new_context(permissions=["microphone", "camera"]) for _ in range(2)]
             first, second = (context.new_page() for context in contexts)
+            if args.registration_only:
+                check_managed_registration(first, origin)
+                browser.close()
+                first_server.shutdown()
+                second_server.shutdown()
+                print("Managed browser registration recovery passed.")
+                return
             first.set_viewport_size({"width": 375, "height": 720})
             first_sockets = []
             first.on("websocket", lambda websocket: first_sockets.append(websocket.url))
@@ -227,10 +320,12 @@ def main():
                 second.get_by_role("button", name="End call").click()
                 expect(second.locator("#dial")).to_be_visible()
                 second.wait_for_timeout(400)
+            check_managed_registration(first, origin)
             browser.close()
         first_server.shutdown()
         second_server.shutdown()
     print("Two dashboard origins verified shared controls, audio, H.264 video, and hangup through FreeSWITCH.")
+    print("The managed phone recovered a dropped WebSocket, restored its saved login in a second tab, and forgot it on request.")
     if args.native_doorphone:
         print("The browser also verified audio and H.264 reception from a native SIP doorphone.")
     if args.carrier_signal:

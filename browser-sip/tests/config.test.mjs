@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { dialDestination, extension, readConfig, sipDestination } from "../src/config.js";
-import { browserIceServers, hasRoutedAudioCandidate, supportsVideo } from "../src/browser-phone.js";
+import { BrowserPhone, browserIceServers, hasRoutedAudioCandidate, supportsVideo } from "../src/browser-phone.js";
 
 const config = {
   realm: "office.sip.example.net",
@@ -12,6 +12,18 @@ const config = {
     { name: "Door", extension: "202", video: true },
   ],
 };
+
+test("transfer sends only a configured shortcode and extension on an active call", () => {
+  assert.equal(readConfig({ ...config, transfer_code: "*84" }).transferCode, "*84");
+  assert.throws(() => readConfig({ ...config, transfer_code: "sip:84@elsewhere.example" }));
+  const phone = new BrowserPhone(readConfig(config), () => {});
+  let tones;
+  assert.equal(phone.transferTo("*84", "201"), false);
+  phone.call = {phase: "active", outgoing: true, session: { sessionDescriptionHandler: {sendDtmf: (input) => { tones = input; return true; }} }};
+  assert.equal(phone.transferTo("*84", "203"), false);
+  assert.equal(phone.transferTo("*84", "201"), true);
+  assert.equal(tones, "*84201");
+});
 
 test("reads non-secret SIP settings and keeps contact destinations scoped to the realm", () => {
   const settings = readConfig(config);

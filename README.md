@@ -32,12 +32,22 @@ The card is added automatically. In a dashboard choose **Add card → Simson pho
 
 ## Talk from the dashboard
 
-1. In Simson, create a dedicated SIP extension **100** at the connected location. Use a distinct extension for each screen that should ring independently. To use another number, set **Home Assistant phone extension** in the integration options.
+1. Choose a dedicated SIP extension at the connected location. The card defaults to **100**. Set **Home Assistant phone extension** in the Simson integration options to use a different enabled extension. Use a distinct extension for each screen that should ring independently.
 2. Enable H.264 for that extension and the video door station if they should exchange SIP video. The location's media runtime needs its secure SIP WebSocket listener enabled.
-3. Open Home Assistant over HTTPS and add **Simson phone**. The card finds the location's realm and listener. When opened over HTTP, it can reopen the same dashboard at the configured Home Assistant HTTPS address. Enter the extension's SIP password on the card's Connect form. The password stays in the active browser session.
-4. Dial **100** from a SIP phone at the location to reach the connected screen. From the card, dial an extension or routing code. For an outside number, select the assigned outbound route. For gateway routes, include the browser extension in the route's permitted callers in Simson.
+3. Open Home Assistant over HTTPS and add **Simson phone**. The card finds the location's realm and listener. When opened over HTTP, it can reopen the same dashboard at the configured Home Assistant HTTPS address. Enter the extension's existing SIP password and choose **Connect**. On a trusted browser profile, select **Remember on this browser** to reconnect automatically after reopening the dashboard. The saved login is encrypted in browser storage for the selected Home Assistant account and line. Use **Disconnect and forget** to remove it. Clearing site data or switching browser profiles requires entering it again.
+4. Dial the extension shown on the card from a SIP phone at the location to reach the connected screen. From the card, dial an extension or routing code. For an outside number, select the assigned outbound route. For gateway routes, include the browser extension in the route's permitted callers in Simson.
 
 The managed phone uses Cloudflare STUN on UDP port 3478 to discover a public address for browser media. Call signaling and audio go directly to the Simson voice service. A restricted network may require the optional TURN relay.
+
+The card renews its registration and reconnects after network interruptions, including when the dashboard returns to the foreground. Only one tab in the same browser profile can hold the line at a time where Web Locks are available. Keep a calling screen open for incoming calls. Some browsers suspend background tabs or require **Enable ringing sound** after the dashboard reopens.
+
+### Call people and receive mobile alerts
+
+Link the same location in the [Simson V2 companion integration](browser-sip/INSTALL.md). Assign each person an enabled SIP extension and their own registered Companion device in the location’s Home Assistant notification settings. Use a dashboard path with that person’s assigned line. The caller needs their own assigned line to open **People**. Each contact shows the extension, an audio action, and a video action when both endpoint profiles support H.264.
+
+For mobile alerts on an unregistered browser line, enable browser pickup for that endpoint on the Simson voice runtime. A call notification opens the dashboard, where the recipient can accept or decline the actual SIP invitation. The companion also exposes a native **Call [person]** button for users with one mapped extension and `simson_v2.call_user` for scripts, including an explicit destination extension when a person has multiple lines. Buttons ring via the configured calling phone. People in the browser card dial directly from that card.
+
+For transfers on calls started from the card, enter the location’s configured **Transfer shortcode** in Simson’s integration options. The request uses the current SIP call’s keypad signaling. Simson’s configured phone-group policy determines which source and destination extensions may transfer. A card can also use `browser.transfer_code` in its manual profile.
 
 **Video call** can receive H.264 directly from a SIP video door station with the local camera off. RTSP is only needed if you separately want to embed an RTSP-derived camera entity. A secure browser session, compatible H.264 offer, and usable media path are required.
 

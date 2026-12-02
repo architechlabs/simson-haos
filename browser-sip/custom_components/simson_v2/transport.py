@@ -13,6 +13,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dis
 import voluptuous as vol
 
 from .companion import active_users, companion_devices
+from .people import assigned_phones, people_directory
 from .protocol import DOMAIN, MAX_ROUTES, dashboard_path, extension, parse_event, uuid_text
 
 SITE = {vol.Required("site_id"): str}
@@ -27,6 +28,27 @@ def get_site(hass, site_id):
 
 def route_data(site):
     return [{"endpoint_id": endpoint, **route} for endpoint, route in sorted(site.routes.items())]
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/people", **SITE, vol.Required("extension"): str})
+@websocket_api.async_response
+async def ws_people(hass, connection, msg):
+    site = get_site(hass, msg["site_id"])
+    actor = connection.user
+    if site is None or not actor.is_active:
+        connection.send_error(msg["id"], "not_found", "No Simson location available.")
+        return
+    try:
+        source = extension(msg["extension"])
+    except ValueError:
+        connection.send_error(msg["id"], "invalid_format", "Choose a valid SIP extension.")
+        return
+    users = await active_users(hass)
+    result = people_directory(site, users, actor.id, source)
+    if result is None:
+        connection.send_error(msg["id"], "line_not_assigned", "Ask an administrator to assign this extension to your Home Assistant account.")
+        return
+    connection.send_result(msg["id"], {"people": result})
 
 
 class CallWebhook(HomeAssistantView):
@@ -133,8 +155,12 @@ async def ws_my_calls(hass, connection, msg):
     if site is None or not user.is_active:
         connection.send_error(msg["id"], "not_found", "No Simson site available.")
         return
-    owned = {endpoint for endpoint, route in site.routes.items() if route["user_id"] == user.id}
-    connection.send_result(msg["id"], {"calls": [event for event in site.live_calls() if event["endpoint_id"] in owned]})
+    phones = assigned_phones(site, user.id)
+    owned = {phone.id: phone.extension for phone in phones}
+    connection.send_result(msg["id"], {
+        "calls": [event for event in site.live_calls() if owned.get(event["endpoint_id"]) == event["extension"]],
+        "extensions": sorted(phone.extension for phone in phones),
+    })
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/watch_pickup", **SITE, vol.Required("call_id"): str})
@@ -213,5 +239,5 @@ async def ws_watch_pickup(hass, connection, msg):
 
 def register(hass):
     hass.http.register_view(CallWebhook())
-    for command in (ws_directory, ws_set_route, ws_my_calls, ws_watch_pickup):
+    for command in (ws_directory, ws_set_route, ws_my_calls, ws_watch_pickup, ws_people):
         websocket_api.async_register_command(hass, command)

@@ -92,6 +92,10 @@ export function readConfig(config, defaultTitle = "Simson calls") {
   }
   if (config.keep_connected !== undefined && typeof config.keep_connected !== "boolean") throw new Error("Keep connected must be true or false.");
   const siteId = config.site_id ?? "";
+  const transferCode = config.transfer_code ?? "";
+  if (typeof transferCode !== "string" || transferCode && !/^\*[0-9]{1,4}$/.test(transferCode)) {
+    throw new Error("Use the transfer shortcode configured in Simson.");
+  }
   if (typeof siteId !== "string" || siteId && !sitePattern.test(siteId)) throw new Error("Use the Simson location ID.");
   const relay = config.relay ?? "";
   const relayPort = typeof relay === "string" && relay.match(/^turns?:[a-zA-Z0-9.-]+:(\d{2,5})(?:\?transport=(?:udp|tcp))?$/)?.[1];
@@ -123,6 +127,7 @@ export function readConfig(config, defaultTitle = "Simson calls") {
     extension: local,
     keepConnected: config.keep_connected === true,
     siteId,
+    transferCode,
     camera: mediaEntity(config.camera_entity, "camera"),
     player: mediaEntity(config.media_player_entity, "media_player"),
     mediaPeer: config.media_extension === undefined ? "" : extension(config.media_extension),

@@ -15,6 +15,7 @@ package.__path__ = [str(component)]
 sys.modules[PACKAGE] = package
 protocol = importlib.import_module(f"{PACKAGE}.protocol")
 journal = importlib.import_module(f"{PACKAGE}.journal")
+people = importlib.import_module(f"{PACKAGE}.people")
 
 SITE = "11111111-1111-4111-8111-111111111111"
 TENANT = "99999999-9999-4999-8999-999999999999"
@@ -33,6 +34,22 @@ def event(**overrides):
 
 
 class ProtocolTest(unittest.TestCase):
+    def test_people_requires_ownership_and_live_site_assignments(self):
+        caller = SimpleNamespace(extension="100", enabled=True, gateway=False, video=True)
+        recipient = SimpleNamespace(extension="101", enabled=True, gateway=False, video=True)
+        stale = SimpleNamespace(extension="102", enabled=False, gateway=False, video=True)
+        site = SimpleNamespace(inventory={"phones": {"caller": caller, "recipient": recipient, "stale": stale}}, routes={
+            "caller": {"user_id": USER, "extension": "100"}, "recipient": {"user_id": OTHER, "extension": "101"},
+            "stale": {"user_id": OTHER, "extension": "102"},
+        })
+        users = {USER: SimpleNamespace(name="Caller"), OTHER: SimpleNamespace(name="Recipient")}
+        self.assertIsNone(people.people_directory(site, users, USER, "101"))
+        self.assertIsNone(people.people_directory(site, users, "foreign", "100"))
+        self.assertEqual(people.people_directory(site, users, USER, "100"), [
+            {"name": "Recipient", "extension": "101", "video": True},
+        ])
+        self.assertEqual(people.people_directory(site, {USER: users[USER]}, USER, "100"), [])
+
     def test_scope_age_and_payload(self):
         self.assertEqual(protocol.parse_event(event(), SITE)["endpoint_id"], ENDPOINT)
         for invalid in (
@@ -124,12 +141,16 @@ class CallDeliveryTest(unittest.IsolatedAsyncioTestCase):
         body = self.mobile[0][2]
         self.assertEqual(body["target"], ["private-destination-one"])
         self.assertIn("/lovelace/calls?", body["data"]["url"])
+        self.assertTrue(body["data"]["persistent"])
+        self.assertTrue(body["data"]["sticky"])
+        self.assertEqual(body["data"]["actions"][0]["uri"], body["data"]["url"])
         self.assertNotIn("caller", self.emitted[0][1])
         self.assertEqual(self.emitted[1][1]["status"], "requested")
         self.assertNotIn("private-destination-one", repr(self.emitted))
         self.assertTrue(await self.site.ingest(protocol.parse_event(event(state="answered", revision=2), SITE)))
         await self.settle()
         self.assertEqual(self.mobile[-1][2]["message"], "clear_notification")
+        self.assertEqual(self.mobile[-1][2]["data"]["tag"], body["data"]["tag"])
 
     async def test_automatic_phone_selection_uses_only_currently_owned_devices(self):
         self.site.entry.options["routes"][ENDPOINT]["devices"] = []

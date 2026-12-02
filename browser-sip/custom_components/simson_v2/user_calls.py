@@ -5,6 +5,7 @@ from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 
 from .companion import active_users
+from .people import assigned_phones
 from .protocol import DOMAIN, HA_ID
 from .transport import get_site
 
@@ -15,15 +16,21 @@ def register_user_calls(hass):
         if site is None:
             raise ServiceValidationError("Choose a linked Simson location.")
         user_id = call.data["user_id"]
-        if user_id not in await active_users(hass):
+        users = await active_users(hass)
+        if user_id not in users:
             raise ServiceValidationError("Choose an active Home Assistant user.")
-        phones = (site.inventory or {}).get("phones", {})
-        targets = []
-        for endpoint, route in site.routes.items():
-            phone = phones.get(endpoint)
-            if (route["user_id"] == user_id and phone and phone.enabled and not phone.gateway
-                    and phone.extension == route["extension"]):
-                targets.append(phone.extension)
+        source = call.data.get("from_extension")
+        actor_id = call.context.user_id
+        if actor_id is not None:
+            actor = users.get(actor_id)
+            if actor is None or actor_id == user_id:
+                raise ServiceValidationError("Choose a different user from an active Home Assistant account.")
+            if not actor.is_admin:
+                sources = [phone.extension for phone in assigned_phones(site, actor_id) if not source or phone.extension == source]
+                if len(sources) != 1:
+                    raise ServiceValidationError("Choose one of your assigned SIP extensions as the caller.")
+                source = sources[0]
+        targets = [phone.extension for phone in assigned_phones(site, user_id)]
         wanted = call.data.get("extension")
         if wanted:
             targets = [target for target in targets if target == wanted]
@@ -36,8 +43,8 @@ def register_user_calls(hass):
         if len(entries) != 1 or not hass.services.has_service("simson", "call_extension"):
             raise ServiceValidationError("Link this location with the Simson integration to use its phone-to-phone calling.")
         payload = {"config_entry_id": entries[0].entry_id, "to_extension": targets[0], "video": call.data["video"]}
-        if "from_extension" in call.data:
-            payload["from_extension"] = call.data["from_extension"]
+        if source:
+            payload["from_extension"] = source
         return await hass.services.async_call(
             "simson", "call_extension", payload, blocking=True, context=call.context, return_response=True,
         )

@@ -11,7 +11,7 @@ from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 from .coordinator import SimsonConfigEntry, SimsonCoordinator
 from .entity import SimsonEntity, workspace_device
-from .const import CONF_BROWSER_EXTENSION, CONF_SITE_NAME, DEFAULT_BROWSER_EXTENSION
+from .const import CONF_BROWSER_EXTENSION, CONF_BROWSER_TRANSFER_CODE, CONF_SITE_NAME, DEFAULT_BROWSER_EXTENSION
 from .model import Workspace
 
 
@@ -114,6 +114,7 @@ class SimsonVoiceStatus(_WorkspaceSensor):
         return {"simson_voice": True, "config_entry_id": entry.entry_id, "site_id": self.coordinator.site_id, "home_assistant_https_url": https_url,
                 "site_name": entry.data.get(CONF_SITE_NAME), "browser_extension": number, "browser_endpoint_ready": endpoint is not None,
                 "browser_video": bool(endpoint and "H264" in endpoint.codecs),
+                "browser_transfer_code": entry.options.get(CONF_BROWSER_TRANSFER_CODE, ""),
                 "browser_registration_realm": endpoint.registration_realm if endpoint else None,
                 "outbound_routes": [{"name": route["name"], "prefix": route["prefix"]} for route in self.coordinator.data.outbound_routes
                                     if number in route["extensions"]],

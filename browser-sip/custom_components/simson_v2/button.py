@@ -2,11 +2,15 @@
 from pathlib import Path
 
 from homeassistant.components.button import ButtonEntity
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .automation import NAME, read_automation_key
 from .cloud import PRIVATE_DIR
+from .companion import active_users
 from .entity import SiteEntity
+from .people import assigned_phones
 from .protocol import DOMAIN
 
 
@@ -28,7 +32,42 @@ def automation_names(site_id):
 
 async def async_setup_entry(hass, entry, async_add_entities):
     names = await hass.async_add_executor_job(automation_names, entry.runtime_data.site_id)
-    async_add_entities([RefreshInventory(entry.runtime_data), *[AutomationButton(entry.runtime_data, name) for name in names]])
+    site = entry.runtime_data
+    async_add_entities([RefreshInventory(site), *[AutomationButton(site, name) for name in names]])
+    added, task = {}, None
+
+    async def discover():
+        users = await active_users(hass)
+        targets = {route["user_id"] for route in site.routes.values()} & users.keys()
+        for user_id in sorted(targets - added.keys()):
+            added[user_id] = CallPerson(site, user_id, users[user_id].name or "Home Assistant user")
+            async_add_entities([added[user_id]])
+
+    @callback
+    def refresh():
+        nonlocal task
+        if task is None or task.done():
+            task = entry.async_create_background_task(hass, discover(), "Simson people buttons")
+
+    entry.async_on_unload(async_dispatcher_connect(hass, site.route_signal, refresh))
+    await discover()
+
+
+class CallPerson(SiteEntity, ButtonEntity):
+    _attr_icon = "mdi:account-voice"
+
+    def __init__(self, site, user_id, name):
+        super().__init__(site, f"person:{user_id}:call", f"Call {name}", signals=(site.route_signal, site.inventory_signal))
+        self.user_id = user_id
+
+    @property
+    def available(self):
+        return len(assigned_phones(self.site, self.user_id)) == 1
+
+    async def async_press(self):
+        await self.hass.services.async_call(DOMAIN, "call_user", {
+            "site_id": self.site.site_id, "user_id": self.user_id,
+        }, blocking=True, context=self._context)
 
 
 class RefreshInventory(SiteEntity, ButtonEntity):

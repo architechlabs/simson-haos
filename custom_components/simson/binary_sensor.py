@@ -50,4 +50,5 @@ class SimsonExtensionOnline(SimsonEntity, BinarySensorEntity):
         # simson_extension marks entities the dashboard card can discover.
         return {"simson_extension": ext.extension, "name": ext.name, "enabled": ext.enabled, "gateway": ext.gateway,
                 "endpoint_id": ext.id, "config_entry_id": self.coordinator.config_entry.entry_id, "site_id": self.coordinator.site_id,
+                "registration_realm": ext.registration_realm,
                 "node_id": ext.node_id, "codecs": list(ext.codecs), "video": "H264" in ext.codecs, "observed_at": ext.observed_at}
