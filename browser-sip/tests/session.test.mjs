@@ -6,6 +6,22 @@ import { BrowserPhone } from "../src/browser-phone.js";
 globalThis.location = { origin: "https://home.fixture.invalid" };
 const line = { realm: "voice.fixture.invalid", extension: "201", websocket: "wss://voice.fixture.invalid:7443/", relay: "" };
 
+test("managed lines start on HTTPS port 443 and fall back to the direct listener", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(Math, "random", () => 0);
+  const managed = { ...line, websocketFallback: "wss://api-simson.architechlabs.in/sip/browser" };
+  const phone = new BrowserPhone(managed, () => {});
+  assert.equal(phone.websocket, managed.websocketFallback);
+  assert.equal(new BrowserPhone(line, () => {}).websocket, line.websocket);
+  phone.transportFailed = true;
+  const attempted = [];
+  phone.startAgent = async () => { attempted.push(phone.websocket); };
+  phone.reconnect();
+  t.mock.timers.tick(1_000);
+  await Promise.resolve();
+  assert.deepEqual(attempted, [line.websocket]);
+});
+
 test("incoming video distinguishes negotiation, packet delivery, and decoding", async () => {
   const phone = new BrowserPhone(line, () => {});
   const video = { receiver: { track: { kind: "video" } }, currentDirection: "sendonly" };
@@ -68,6 +84,7 @@ test("a failed direct socket retries on the managed HTTPS signaling listener", a
   t.mock.method(Math, "random", () => 0);
   const websocketFallback = "wss://api-simson.architechlabs.in/sip/browser";
   const phone = new BrowserPhone({ ...line, websocketFallback }, () => {});
+  phone.websocket = line.websocket;
   phone.ua = { transport: { disconnect: async () => {} }, stop: async () => {} };
   phone.transportFailed = true;
   const attempted = [];

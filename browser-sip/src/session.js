@@ -114,6 +114,7 @@ class SessionGroup {
       this.restoreAttempted = true;
       if (!saved) return;
       this.remembered = true;
+      preparePhone();
       await this.start(() => loadCredential(this.scope), { restored: true });
     } catch {
       this.restoreAttempted = true;

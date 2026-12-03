@@ -104,7 +104,9 @@ export class PhoneRegisterer extends Registerer {
 export class BrowserPhone {
   constructor(config, publish, iceServers = [], restoredLogin = false) {
     this.config = config;
-    this.websocket = config.websocket;
+    // Managed lines have a public 443 route that works on more networks.
+    // The direct SIP listener remains available if that route is down.
+    this.websocket = config.websocketFallback || config.websocket;
     this.publish = publish;
     this.iceServers = browserIceServers(config.siteId, iceServers);
     this.restoredLogin = restoredLogin;
@@ -193,7 +195,11 @@ export class BrowserPhone {
           this.transportFailed = false;
           void this.register();
         },
-        onDisconnect: () => { if (current() && !this.reconnectRunning) this.reconnect(); },
+        onDisconnect: () => {
+          if (!current() || this.reconnectRunning) return;
+          this.transportFailed = true;
+          this.reconnect();
+        },
         onInvite: (invite) => { if (current()) this.incoming(invite); },
       },
     });
@@ -294,8 +300,10 @@ export class BrowserPhone {
           const old = this.ua;
           this.ua = null;
           clearTimeout(this.registrationTimer);
-          await old.transport.disconnect().catch(() => {});
-          void old.stop().catch(() => {});
+          if (old) {
+            await old.transport.disconnect().catch(() => {});
+            void old.stop().catch(() => {});
+          }
           if (this.closed) return;
           this.replaceAgent = false;
           if (switchTransport) {
