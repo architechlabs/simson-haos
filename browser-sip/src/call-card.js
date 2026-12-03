@@ -3,6 +3,14 @@ import { idleSnapshot, joinSession, preparePhone } from "./session.js";
 import { credentialScope } from "./browser-credential.js";
 import styles from "./call-card.css";
 
+const waitingForVideo = "Waiting for video from the other device…";
+const videoStatus = {
+  unnegotiated: "Audio is connected. This call did not negotiate incoming video.",
+  "no-packets": "Audio is connected. This browser hasn’t received any video packets.",
+  "no-frames": "Video packets are arriving, but this browser hasn’t decoded a frame.",
+  decoded: "Video was decoded. If it stays blank, select Play call media.",
+};
+
 const template = document.createElement("template");
 template.innerHTML = `
   <style>${styles}</style>
@@ -62,17 +70,18 @@ template.innerHTML = `
         <strong id="peer"></strong>
       </div>
       <div class="media" id="media" hidden>
-        <p id="video-wait">Waiting for video from the other device…</p>
-        <video id="remote" class="remote audio-only" autoplay playsinline aria-label="Remote media"></video>
+        <video id="remote" class="remote" autoplay muted playsinline aria-label="Remote video"></video>
+        <p id="video-wait" role="status">${waitingForVideo}</p>
         <video id="local" class="local" autoplay muted playsinline aria-label="Local camera preview" hidden></video>
       </div>
+      <audio id="remote-audio" autoplay></audio>
       <div class="external-media" id="external-media" hidden>
         <button id="preview" type="button" hidden>Show camera</button>
         <div id="camera-entity" hidden></div>
         <div id="player-entity" hidden></div>
         <p id="media-error" class="notice" role="status" hidden></p>
       </div>
-      <button id="play" type="button" hidden><ha-icon icon="mdi:volume-high"></ha-icon>Play call audio</button>
+      <button id="play" type="button" hidden><ha-icon icon="mdi:volume-high"></ha-icon>Play call media</button>
       <div class="actions" id="controls" hidden>
         <button id="answer" type="button" class="primary"><ha-icon icon="mdi:phone-incoming"></ha-icon>Answer</button>
         <button id="answer-camera" type="button"><ha-icon icon="mdi:video-outline"></ha-icon>Answer with camera</button>
@@ -108,6 +117,7 @@ class SimsonCallCard extends HTMLElement {
     this.el = Object.fromEntries([...this.shadowRoot.querySelectorAll("[id]")].map((element) => [element.id, element]));
     this.snapshot = idleSnapshot;
     this.viewAccess = { primary: true, media: true, shareCamera: false };
+    this.blockedPlayers = new Set();
     this.receive = (snapshot, shared) => this.render(snapshot, shared);
     this.el.login.addEventListener("submit", (event) => { event.preventDefault(); void this.connect(); });
     this.el.password.addEventListener("focus", preparePhone, { once: true });
@@ -131,6 +141,7 @@ class SimsonCallCard extends HTMLElement {
     this.el.camera.addEventListener("change", () => this.binding?.group.camera(this.el.camera.checked));
     this.el.play.addEventListener("click", () => void this.playMedia());
     this.el.remote.addEventListener("loadeddata", () => this.showFrame());
+    this.el.remote.addEventListener("playing", () => this.showFrame());
     this.el.remote.addEventListener("resize", () => this.showFrame());
     this.el.preview.addEventListener("click", () => {
       this.preview = !this.preview;
@@ -494,21 +505,45 @@ class SimsonCallCard extends HTMLElement {
     }
   }
 
-  async playMedia() {
-    const stream = this.el.remote.srcObject;
-    if (!stream) return;
-    try { await this.el.remote.play(); }
-    catch {
-      if (stream === this.el.remote.srcObject) this.el.play.hidden = false;
-      return;
+  playMedia() {
+    for (const player of [this.el["remote-audio"], this.el.remote]) {
+      const stream = player.srcObject;
+      if (!stream) continue;
+      const update = (blocked) => {
+        if (player.srcObject !== stream) return;
+        if (blocked) this.blockedPlayers.add(player);
+        else this.blockedPlayers.delete(player);
+        this.el.play.hidden = this.blockedPlayers.size === 0;
+      };
+      void player.play().then(() => update(false), () => update(true));
     }
-    if (stream === this.el.remote.srcObject) this.el.play.hidden = true;
   }
 
   showFrame() {
-    if (!this.snapshot.call?.video || !this.el.remote.videoWidth) return;
+    const video = this.el.remote;
+    if (!this.snapshot.call?.video || !video.srcObject || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth) return;
     this.el["video-wait"].hidden = true;
-    this.el.remote.classList.remove("audio-only");
+    this.stopVideoCheck();
+  }
+
+  stopVideoCheck() {
+    clearTimeout(this.videoCheck?.timer);
+    this.videoCheck = undefined;
+  }
+
+  checkVideo() {
+    if (this.videoCheck || !this.phone) return;
+    const check = {};
+    this.videoCheck = check;
+    const sample = async () => {
+      const state = await this.phone?.incomingVideoState().catch(() => undefined);
+      if (this.videoCheck !== check) return;
+      const message = videoStatus[state] ?? waitingForVideo;
+      if (this.el["video-wait"].textContent !== message) this.el["video-wait"].textContent = message;
+      if (state === "decoded") this.el.play.hidden = false;
+      check.timer = setTimeout(sample, 4_000);
+    };
+    check.timer = setTimeout(sample, 8_000);
   }
 
   render(snapshot = this.snapshot, access = this.viewAccess) {
@@ -575,20 +610,34 @@ class SimsonCallCard extends HTMLElement {
     const visibleLocal = media && local?.getVideoTracks().length > 0;
     this.el.local.hidden = !visibleLocal;
     if (this.el.local.srcObject !== (visibleLocal ? local : null)) this.el.local.srcObject = visibleLocal ? local : null;
-    const playback = media ? remote ?? null : null;
-    if (this.el.remote.srcObject !== playback) {
-      this.el.remote.srcObject = playback;
-      this.el.remote.classList.add("audio-only");
-      this.el["video-wait"].hidden = false;
-      this.el.play.hidden = true;
-      if (playback?.getTracks().length) void this.playMedia();
-    } else if (media && active && previous !== "active") {
-      void this.playMedia();
+    const playback = media && call && !incoming ? remote : null;
+    const audio = playback?.getAudioTracks().length ? playback : null;
+    const video = call?.video && playback?.getVideoTracks().length ? playback : null;
+    const audioPlayer = this.el["remote-audio"];
+    const audioChanged = audioPlayer.srcObject !== audio;
+    const videoChanged = this.el.remote.srcObject !== video;
+    if (videoChanged) {
+      this.el.remote.srcObject = video;
+      this.blockedPlayers.delete(this.el.remote);
+      this.el["video-wait"].textContent = waitingForVideo;
+      this.stopVideoCheck();
     }
-    // Audio-only calls still use the same media element for remote playback.
-    this.el.media.hidden = !media || !call || incoming || !call.video && !remote;
-    this.el.media.classList.toggle("audio-only", !call?.video);
-    this.el["video-wait"].hidden = !call?.video || this.el.remote.videoWidth > 0;
+    if (audioChanged) {
+      audioPlayer.srcObject = audio;
+      this.blockedPlayers.delete(audioPlayer);
+    }
+    this.el.media.hidden = !media || !call?.video || incoming;
+    if (audioChanged || videoChanged || active && previous !== "active") {
+      this.el.play.hidden = this.blockedPlayers.size === 0;
+      this.playMedia();
+    }
+    this.el["video-wait"].hidden = this.el.media.hidden;
+    this.showFrame();
+    if (!this.el["video-wait"].hidden && active) this.checkVideo();
+    else if (this.el.media.hidden || !active) {
+      this.stopVideoCheck();
+      this.el["video-wait"].textContent = waitingForVideo;
+    }
     if (primary && incoming && previous !== "incoming") this.el.answer.focus();
     this.watchPickup();
     this.renderPickup();

@@ -6,6 +6,22 @@ import { BrowserPhone } from "../src/browser-phone.js";
 globalThis.location = { origin: "https://home.fixture.invalid" };
 const line = { realm: "voice.fixture.invalid", extension: "201", websocket: "wss://voice.fixture.invalid:7443/", relay: "" };
 
+test("incoming video distinguishes negotiation, packet delivery, and decoding", async () => {
+  const phone = new BrowserPhone(line, () => {});
+  const video = { receiver: { track: { kind: "video" } }, currentDirection: "sendonly" };
+  const stats = new Map([["audio", { type: "inbound-rtp", kind: "audio", packetsReceived: 20 }]]);
+  const peerConnection = { getTransceivers: () => [video], getStats: async () => stats };
+  phone.call = { session: { sessionDescriptionHandler: { peerConnection } } };
+  assert.equal(await phone.incomingVideoState(), "unnegotiated");
+  video.currentDirection = "recvonly";
+  assert.equal(await phone.incomingVideoState(), "no-packets");
+  const inbound = { type: "inbound-rtp", kind: "video", packetsReceived: 10, framesDecoded: 0 };
+  stats.set("video", inbound);
+  assert.equal(await phone.incomingVideoState(), "no-frames");
+  inbound.framesDecoded = 1;
+  assert.equal(await phone.incomingVideoState(), "decoded");
+});
+
 test("a rejected renewal gets one fresh-transport retry before asking for credentials", () => {
   const phone = new BrowserPhone(line, () => {});
   phone.ua = { isConnected: () => true };

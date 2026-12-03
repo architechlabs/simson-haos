@@ -138,6 +138,20 @@ export class BrowserPhone {
     });
   }
 
+  async incomingVideoState() {
+    const peer = this.call?.session.sessionDescriptionHandler?.peerConnection;
+    if (!peer) return;
+    const receivesVideo = peer.getTransceivers().some(({ receiver, currentDirection }) =>
+      receiver.track.kind === "video" && (currentDirection === "recvonly" || currentDirection === "sendrecv"));
+    if (!receivesVideo) return "unnegotiated";
+    const stats = await peer.getStats();
+    const inbound = [...stats.values()].filter((report) =>
+      report.type === "inbound-rtp" && (report.kind ?? report.mediaType) === "video");
+    if (inbound.some((report) => report.framesDecoded > 0)) return "decoded";
+    if (!inbound.some((report) => report.packetsReceived > 0)) return "no-packets";
+    if (inbound.some((report) => report.framesDecoded === 0)) return "no-frames";
+  }
+
   async connect(password) {
     const uri = UserAgent.makeURI(`sip:${this.config.extension}@${this.config.registrationRealm}`);
     const rawPassword = String(password);
