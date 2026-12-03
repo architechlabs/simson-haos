@@ -13,7 +13,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dis
 import voluptuous as vol
 
 from .companion import active_users, companion_devices
-from .people import assigned_phones, people_directory
+from .people import assigned_phones, mapped_extension, people_directory
 from .protocol import DOMAIN, MAX_ROUTES, dashboard_path, extension, parse_event, uuid_text
 
 SITE = {vol.Required("site_id"): str}
@@ -27,7 +27,8 @@ def get_site(hass, site_id):
 
 
 def route_data(site):
-    return [{"endpoint_id": endpoint, **route} for endpoint, route in sorted(site.routes.items())]
+    return [{"endpoint_id": endpoint, **route, "extension": mapped_extension(site, endpoint, route) or route["extension"]}
+            for endpoint, route in sorted(site.routes.items())]
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/people", **SITE, vol.Required("extension"): str})
@@ -187,7 +188,7 @@ async def ws_watch_pickup(hass, connection, msg):
             for event in site.live_calls():
                 if event["call_id"] == call_id and event["state"] == "ringing":
                     route = site.routes.get(event["endpoint_id"], {})
-                    if route.get("user_id") == connection.user.id and route.get("extension") == event["extension"]:
+                    if route.get("user_id") == connection.user.id and mapped_extension(site, event["endpoint_id"], route) == event["extension"]:
                         return {key: event[key] for key in ("call_id", "extension", "caller")}
                     break
         return None
@@ -229,7 +230,8 @@ async def ws_watch_pickup(hass, connection, msg):
         if connection.subscriptions.pop(message_id, None) is not None:
             unsubscribe()
 
-    unsubscribers.extend(async_dispatcher_connect(hass, signal, update) for signal in (site.signal, site.route_signal))
+    unsubscribers.extend(async_dispatcher_connect(hass, signal, update)
+                         for signal in (site.signal, site.route_signal, site.inventory_signal))
     connection.subscriptions[message_id] = unsubscribe
     site.pickup_watchers += 1
     timer = hass.loop.call_later(45, expire)

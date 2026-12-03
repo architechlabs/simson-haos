@@ -10,6 +10,7 @@ from urllib.parse import urlencode
 
 from .companion import active_users, companion_devices
 from .journal import Journal
+from .people import mapped_extension
 from .protocol import DOMAIN, MAX_CALLS
 
 
@@ -181,11 +182,13 @@ class Site:
                 }, event, "clear_requested")
             return
         route = self.routes.get(event["endpoint_id"])
-        if not self.notifications_enabled or not route or route.get("extension") != event["extension"] or call_id in self.deliveries or route["user_id"] not in await active_users(self.hass):
+        if not self.notifications_enabled or not route or mapped_extension(self, event["endpoint_id"], route) != event["extension"] or call_id in self.deliveries or route["user_id"] not in await active_users(self.hass):
             return
         # An answer/end can arrive while looking up the user.
         current = self.calls.get(call_id)
-        if not self.notifications_enabled or not current or current[0]["state"] != "ringing" or current[1] <= monotonic() or self.routes.get(event["endpoint_id"]) != route:
+        if (not self.notifications_enabled or not current or current[0]["state"] != "ringing"
+                or current[1] <= monotonic() or self.routes.get(event["endpoint_id"]) != route
+                or mapped_extension(self, event["endpoint_id"], route) != event["extension"]):
             return
         devices = companion_devices(self.hass).get(route["user_id"], {})
         configured_devices = route["devices"]

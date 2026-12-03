@@ -5,7 +5,15 @@ def assigned_phones(site, user_id):
     phones = (site.inventory or {}).get("phones", {})
     return [phone for endpoint, route in site.routes.items()
             if route["user_id"] == user_id and (phone := phones.get(endpoint))
-            and phone.enabled and not phone.gateway and phone.extension == route["extension"]]
+            and phone.enabled and not phone.gateway]
+
+
+def mapped_extension(site, endpoint, route):
+    """Resolve the current number of the assigned endpoint."""
+    if site.inventory is None:
+        return route.get("extension")
+    phone = site.inventory.get("phones", {}).get(endpoint)
+    return phone.extension if phone and phone.enabled and not phone.gateway else None
 
 
 def people_directory(site, users, caller_id, source):

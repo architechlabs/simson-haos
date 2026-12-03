@@ -165,6 +165,17 @@ class CallDeliveryTest(unittest.IsolatedAsyncioTestCase):
         await self.settle()
         self.assertEqual(self.mobile, [])
 
+    async def test_current_inventory_preserves_assignment_on_renumber_and_suppresses_stale_ring(self):
+        self.site.inventory = {"phones": {ENDPOINT: SimpleNamespace(extension="7391", enabled=True, gateway=False)}}
+        await self.site.ingest(protocol.parse_event(event(), SITE))
+        await self.settle()
+        self.assertEqual(self.mobile, [])
+        current = {**event(revision=2), "extension": "7391"}
+        await self.site.ingest(protocol.parse_event(current, SITE))
+        await self.settle()
+        self.assertEqual(len(self.mobile), 1)
+        self.assertIn("simson_extension=7391", self.mobile[0][2]["data"]["url"])
+
     async def test_replayed_ringing_is_suppressed_when_call_has_ended(self):
         await self.site.ingest(protocol.parse_event(event(), SITE), replayed=True)
         await self.site.ingest(protocol.parse_event(event(state="missed", revision=2), SITE), replayed=True)
