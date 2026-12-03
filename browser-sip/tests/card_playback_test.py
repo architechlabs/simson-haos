@@ -4,12 +4,14 @@ from functools import partial
 from http.server import ThreadingHTTPServer
 import threading
 
+import pytest
 from playwright.sync_api import expect, sync_playwright
 
 from browser_native import BUNDLE, Handler
 
 
-def test_phone_recovers_when_its_first_websocket_never_answers_registration():
+@pytest.mark.parametrize("blocked_direct_listener", [False, True])
+def test_phone_recovers_when_its_first_websocket_cannot_register(blocked_direct_listener):
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(BUNDLE))) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
@@ -19,10 +21,14 @@ def test_phone_recovers_when_its_first_websocket_never_answers_registration():
                 page_errors = []
                 page.on("pageerror", lambda error: page_errors.append(str(error)))
                 connections = []
+                site = "33333333-3333-4333-8333-333333333333"
+                realm = f"{site}.sip.simson.architechlabs.in" if blocked_direct_listener else "voice.fixture.invalid"
+                direct = f"wss://{realm}:{7443 if blocked_direct_listener else 17443}/"
+                fallback = "wss://api-simson.architechlabs.in/sip/browser"
 
                 def sip(socket):
-                    connections.append(socket)
-                    if len(connections) == 1:
+                    connections.append(socket.url)
+                    if not blocked_direct_listener and len(connections) == 1:
                         return
 
                     def register(request):
@@ -38,19 +44,33 @@ def test_phone_recovers_when_its_first_websocket_never_answers_registration():
 
                     socket.on_message(register)
 
-                page.route_web_socket("wss://voice.fixture.invalid:17443/", sip)
+                if blocked_direct_listener:
+                    # Send the fixture's first TLS attempt to its local plain HTTP server.
+                    # The WebSocket fails before it can send REGISTER.
+                    page.add_init_script(f"""{{
+                        const NativeWebSocket = window.WebSocket;
+                        window.WebSocket = new Proxy(NativeWebSocket, {{ construct(target, [url, protocols]) {{
+                            const match = url === '{direct}';
+                            if (match) window.blockedDirectAttempts = (window.blockedDirectAttempts || 0) + 1;
+                            return new target(match ? 'wss://127.0.0.1:{server.server_port}/' : url, protocols);
+                        }} }});
+                    }}""")
+                    page.route_web_socket(fallback, sip)
+                else:
+                    page.route_web_socket(direct, sip)
                 page.goto(f"http://127.0.0.1:{server.server_port}")
-                page.evaluate("""async () => {
+                page.evaluate("""async (config) => {
                     await customElements.whenDefined('simson-v2-call-card');
                     const card = document.createElement('simson-v2-call-card');
-                    card.setConfig({realm: 'voice.fixture.invalid', websocket: 'wss://voice.fixture.invalid:17443',
-                        extension: '1040'});
+                    card.setConfig(config);
                     document.querySelector('main').append(card);
-                }""")
+                }""", {"realm": realm, "websocket": direct, "extension": "1040", "site_id": site if blocked_direct_listener else ""})
                 page.get_by_label("SIP password").fill("fixture_only_long_sip_password_1234567890")
                 page.get_by_role("button", name="Connect", exact=True).click()
                 expect(page.locator("#state")).to_have_text("Ready", timeout=20_000)
-                assert len(connections) == 2
+                assert connections == ([fallback] if blocked_direct_listener else [direct, direct])
+                if blocked_direct_listener:
+                    assert page.evaluate("window.blockedDirectAttempts") == 1
                 assert not page_errors
                 browser.close()
         finally:

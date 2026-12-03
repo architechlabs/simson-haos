@@ -104,6 +104,7 @@ export class PhoneRegisterer extends Registerer {
 export class BrowserPhone {
   constructor(config, publish, iceServers = [], restoredLogin = false) {
     this.config = config;
+    this.websocket = config.websocket;
     this.publish = publish;
     this.iceServers = browserIceServers(config.siteId, iceServers);
     this.restoredLogin = restoredLogin;
@@ -166,6 +167,7 @@ export class BrowserPhone {
     try {
       await this.startAgent();
     } catch {
+      this.transportFailed = true;
       this.reconnect();
     }
   }
@@ -180,13 +182,17 @@ export class BrowserPhone {
       logConfiguration: false,
       logBuiltinEnabled: false,
       noAnswerTimeout: 45,
-      transportOptions: { server: this.config.websocket, traceSip: false, connectionTimeout: 8, keepAliveInterval: 25 },
+      transportOptions: { server: this.websocket, traceSip: false, connectionTimeout: 8, keepAliveInterval: 25 },
       sessionDescriptionHandlerFactory: (session) => new PhoneMedia(session.userAgent.getLogger("media"), factory, {
         iceGatheringTimeout: this.iceServers.length ? 4_000 : 1_200,
         peerConnectionConfiguration: { iceServers: this.iceServers, bundlePolicy: "balanced", rtcpMuxPolicy: "require" },
       }, Boolean(this.config.siteId)),
       delegate: {
-        onConnect: () => { if (current()) void this.register(); },
+        onConnect: () => {
+          if (!current()) return;
+          this.transportFailed = false;
+          void this.register();
+        },
         onDisconnect: () => { if (current() && !this.reconnectRunning) this.reconnect(); },
         onInvite: (invite) => { if (current()) this.incoming(invite); },
       },
@@ -282,7 +288,8 @@ export class BrowserPhone {
       if (this.closed) return;
       this.reconnectRunning = true;
       try {
-        if (this.replaceAgent) {
+        const switchTransport = this.transportFailed && this.config.websocketFallback;
+        if (this.replaceAgent || switchTransport) {
           if (this.call) { this.reconnect(); return; }
           const old = this.ua;
           this.ua = null;
@@ -291,6 +298,10 @@ export class BrowserPhone {
           void old.stop().catch(() => {});
           if (this.closed) return;
           this.replaceAgent = false;
+          if (switchTransport) {
+            this.websocket = this.websocket === this.config.websocket ? this.config.websocketFallback : this.config.websocket;
+            this.transportFailed = false;
+          }
           await this.startAgent();
           return;
         }
@@ -302,6 +313,7 @@ export class BrowserPhone {
         if (!this.ua.isConnected()) await this.ua.reconnect();
         else await this.register();
       } catch {
+        if (!this.ua?.isConnected()) this.transportFailed = true;
         this.reconnect();
       } finally {
         this.reconnectRunning = false;

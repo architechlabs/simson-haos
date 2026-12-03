@@ -63,6 +63,24 @@ test("a stalled registration replaces its agent and continues despite a stale We
   assert.equal(phone.replaceAgent, false);
 });
 
+test("a failed direct socket retries on the managed HTTPS signaling listener", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(Math, "random", () => 0);
+  const websocketFallback = "wss://api-simson.architechlabs.in/sip/browser";
+  const phone = new BrowserPhone({ ...line, websocketFallback }, () => {});
+  phone.ua = { transport: { disconnect: async () => {} }, stop: async () => {} };
+  phone.transportFailed = true;
+  const attempted = [];
+  phone.startAgent = async () => { attempted.push(phone.websocket); };
+  phone.reconnect();
+  t.mock.timers.tick(1_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(attempted, [websocketFallback]);
+  assert.equal(phone.config.websocket, line.websocket);
+});
+
 test("split cards share one call, with one controller and one media player", (t) => {
   const dock = new Map();
   const joins = [];

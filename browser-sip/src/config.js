@@ -97,6 +97,8 @@ export function readConfig(config, defaultTitle = "Simson calls") {
     throw new Error("Use the transfer shortcode configured in Simson.");
   }
   if (typeof siteId !== "string" || siteId && !sitePattern.test(siteId)) throw new Error("Use the Simson location ID.");
+  const websocketFallback = siteId && config.realm === `${siteId}.sip.simson.architechlabs.in` && websocket.port === "7443" ?
+    "wss://api-simson.architechlabs.in/sip/browser" : "";
   const relay = config.relay ?? "";
   const relayPort = typeof relay === "string" && relay.match(/^turns?:[a-zA-Z0-9.-]+:(\d{2,5})(?:\?transport=(?:udp|tcp))?$/)?.[1];
   if (relay !== "" && (!relayPort || Number(relayPort) < 1 || Number(relayPort) > 65535)) {
@@ -124,6 +126,7 @@ export function readConfig(config, defaultTitle = "Simson calls") {
     realm: config.realm,
     registrationRealm,
     websocket: websocket.href,
+    websocketFallback,
     extension: local,
     keepConnected: config.keep_connected === true,
     siteId,

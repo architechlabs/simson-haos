@@ -35,6 +35,17 @@ test("reads non-secret SIP settings and keeps contact destinations scoped to the
   ]);
 });
 
+test("only a managed site can use Simson's fixed fallback without changing its SIP realm", () => {
+  const site_id = "33333333-3333-4333-8333-333333333333";
+  const realm = `${site_id}.sip.simson.architechlabs.in`;
+  const managed = { ...config, site_id, realm, websocket: `wss://${realm}:7443` };
+  assert.equal(readConfig(managed).websocketFallback, "wss://api-simson.architechlabs.in/sip/browser");
+  assert.equal(readConfig(managed).registrationRealm, realm);
+  assert.equal(readConfig({ ...config, site_id }).websocketFallback, "");
+  assert.equal(readConfig({ ...managed, site_id: "" }).websocketFallback, "");
+  assert.throws(() => readConfig({ ...managed, websocket: "wss://another.example.net:7443" }));
+});
+
 test("rejects plaintext signaling, mismatched realms, injected SIP URIs and saved secrets", () => {
   for (const websocket of [
     "ws://office.sip.example.net:7443",
