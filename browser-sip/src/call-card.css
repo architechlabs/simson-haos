@@ -7,6 +7,7 @@ header { display: flex; justify-content: space-between; align-items: flex-start;
 .heading { display: flex; align-items: center; min-width: 0; gap: 10px; }
 .header-actions { display: grid; justify-items: end; gap: 4px; text-align: end; }
 #line-settings { display: grid; place-items: center; min-height: 24px; color: var(--link-text-color, var(--primary-color, #174cc2)); font-size: 12px; }
+#line-choice { min-height: 32px; padding: 4px 8px; font-size: 12px; }
 .brand-mark { display: block; flex: none; border-radius: 9px; }
 .card-preview { grid-template-columns: 32px minmax(0, 1fr); align-items: center; gap: 10px; }
 .card-icon { display: grid; place-items: center; width: 32px; aspect-ratio: 1; border-radius: 8px; color: var(--primary-color, #174cc2); background: color-mix(in srgb, currentColor 10%, transparent); --mdc-icon-size: 18px; }

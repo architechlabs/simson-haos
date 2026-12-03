@@ -106,14 +106,20 @@ class SessionGroup {
   }
 
   async restore() {
-    if (!this.scope || this.restoreAttempted) return;
-    this.restoreAttempted = true;
+    if (!this.scope || this.restoreAttempted || this.restorePending) return;
+    this.restorePending = true;
     try {
-      if (!await hasCredential(this.scope) || this.phone || this.connectAttempt || this.stopping || !this.listeners.size) return;
+      const saved = await hasCredential(this.scope);
+      if (!this.listeners.size || this.stopping || this.phone || this.connectAttempt) return;
+      this.restoreAttempted = true;
+      if (!saved) return;
       this.remembered = true;
       await this.start(() => loadCredential(this.scope), { restored: true });
     } catch {
+      this.restoreAttempted = true;
       this.report("The saved SIP login couldn’t be opened. Enter your current SIP password to reconnect.");
+    } finally {
+      this.restorePending = false;
     }
   }
 

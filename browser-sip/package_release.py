@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parent
@@ -15,6 +16,11 @@ def main():
     package = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
     if version != package["version"]:
         raise ValueError("The Home Assistant and npm package versions must match")
+    standard_version = json.loads((STANDARD / "manifest.json").read_text(encoding="utf-8"))["version"]
+    for filename, constant in (("frontend.py", "CARD_VERSION"), ("www/simson-card.js", "const VERSION")):
+        source = (STANDARD / filename).read_text(encoding="utf-8")
+        if not re.search(rf'^{constant} = "{re.escape(standard_version)}";?$', source, re.MULTILINE):
+            raise ValueError(f"{filename} must use the Simson manifest version {standard_version}")
 
     dist = ROOT.parent / "dist"
     dist.mkdir(exist_ok=True)
@@ -39,7 +45,6 @@ def main():
             archive.write(file, file.relative_to(ROOT).as_posix())
     print(path)
 
-    standard_version = json.loads((STANDARD / "manifest.json").read_text(encoding="utf-8"))["version"]
     combined = dist / f"simson-home-assistant-{standard_version}-companion-{version}.zip"
     standard_files = [
         file for file in STANDARD.rglob("*")

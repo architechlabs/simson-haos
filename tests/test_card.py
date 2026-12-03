@@ -400,6 +400,44 @@ def test_default_card_only_offers_lines_assigned_to_the_signed_in_user(site, pag
         if len(extensions) > 1:
             card.get_by_label("Your Simson extension").select_option("1202")
         card.get_by_text(f"Extension {extensions[-1]}", exact=True).wait_for()
+        if len(extensions) > 1:
+            # A new dashboard card restores the same choice for this user and site.
+            page.evaluate("""() => {
+                const previous = document.querySelector('simson-card');
+                const replacement = document.createElement('simson-card');
+                replacement.setConfig({});
+                replacement.hass = previous._hass;
+                previous.replaceWith(replacement);
+            }""")
+            card.get_by_text("Extension 1202", exact=True).wait_for()
+            card.get_by_role("button", name="Change extension").click()
+            card.get_by_label("Your Simson extension").select_option("1201")
+            card.get_by_text("Extension 1201", exact=True).wait_for()
+    assert card.get_by_text("Extension 100", exact=True).count() == 0
+
+
+def test_slow_assignment_never_opens_the_default_extension_login(site, page):
+    open_page(page, site, relay=False)
+    card = impl_ready(page)
+    page.evaluate("""() => {
+      const host = document.querySelector('simson-card');
+      const states = { ...window.hass.states, 'sensor.office_voice': { attributes: {
+        simson_voice: true, config_entry_id: 'office', site_id: '22222222-2222-4222-8222-222222222222',
+        browser_extension: '100', browser_endpoint_ready: true, sip_realm: 'sip.example.net', sip_wss_port: 7443,
+      }}, 'binary_sensor.line_101': { state: 'off', attributes: {
+        simson_extension: '101', config_entry_id: 'office', enabled: true,
+      }}};
+      host.hass = { ...window.hass, user: { id: 'signed-in-user' }, states, connection: {
+        sendMessagePromise: () => new Promise(resolve => { window.resolveAssignment = resolve; }),
+      }};
+    }""")
+    card.get_by_text("Finding your Simson extension", exact=False).wait_for()
+    card.get_by_text("Couldn’t load your Simson extensions.", exact=True).wait_for()
+    assert card.get_by_label("SIP password").count() == 0
+    assert card.get_by_text("Extension 100", exact=True).count() == 0
+    page.evaluate("window.resolveAssignment({ calls: [], extensions: ['101'] })")
+    card.get_by_text("Extension 101", exact=True).wait_for()
+    assert card.get_by_label("SIP password").count() == 1
     assert card.get_by_text("Extension 100", exact=True).count() == 0
 
 

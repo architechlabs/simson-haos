@@ -17,7 +17,7 @@ template.innerHTML = `
   <ha-card>
     <header>
       <div class="heading"><img class="brand-mark" src="${new URL("brand/icon.png", import.meta.url).href}" alt="" width="36" height="36"><div><h2 id="title"></h2><p id="identity"></p></div></div>
-      <div class="header-actions"><span id="state" class="state" role="status" hidden></span><a id="line-settings" href="/config/integrations/integration/simson" hidden>Change extension</a></div>
+      <div class="header-actions"><span id="state" class="state" role="status" hidden></span><button id="line-choice" type="button" hidden>Change extension</button><a id="line-settings" href="/config/integrations/integration/simson" hidden>Extension settings</a></div>
     </header>
     <section class="card-preview" id="card-preview" hidden>
       <span class="card-icon"><ha-icon id="view-icon" aria-hidden="true"></ha-icon></span>
@@ -134,6 +134,7 @@ class SimsonCallCard extends HTMLElement {
     this.el["answer-camera"].addEventListener("click", () => void this.phone?.answer(true));
     this.el.mute.addEventListener("click", () => this.phone?.toggleMute());
     this.el.end.addEventListener("click", () => void this.phone?.end());
+    this.el["line-choice"].addEventListener("click", () => this.pickLine?.());
     this.el.disconnect.addEventListener("click", () => void this.binding?.group.disconnect(this.snapshot.connection !== "waiting"));
     this.el["enable-ring"].addEventListener("click", () => this.binding?.group.enableRing());
     this.el.people.addEventListener("toggle", () => { if (this.el.people.open) void this.loadPeople(); });
@@ -165,7 +166,18 @@ class SimsonCallCard extends HTMLElement {
       if (card) card.hass = value;
     }
     if (changed) this.watchPickup();
-    this.el["line-settings"].hidden = !this.config?.siteId || !value?.user?.is_admin;
+    this.renderLineChoice();
+  }
+
+  set chooseLine(value) {
+    this.pickLine = value;
+    this.renderLineChoice();
+  }
+
+  renderLineChoice() {
+    const available = Boolean(this.config?.siteId && !this.snapshot.call);
+    this.el["line-choice"].hidden = !available || !this.pickLine;
+    this.el["line-settings"].hidden = !available || Boolean(this.pickLine) || !this.ha?.user?.is_admin;
   }
 
   set directoryData(value) {
@@ -259,8 +271,8 @@ class SimsonCallCard extends HTMLElement {
     const view = views[this.constructor.view];
     if (input && typeof input === "object" && !Array.isArray(input) && Object.keys(input).every((key) => key === "type")) {
       this.leaveSession();
-      this.el["line-settings"].hidden = true;
       this.config = undefined;
+      this.renderLineChoice();
       this.preview = false;
       this.updateNotificationLink();
       this.el.title.textContent = view.name;
@@ -288,7 +300,7 @@ class SimsonCallCard extends HTMLElement {
     this.el["card-preview"].hidden = true;
     this.el["live-controls"].hidden = false;
     this.el.state.hidden = false;
-    this.el["line-settings"].hidden = !config.siteId || !this.ha?.user?.is_admin;
+    this.renderLineChoice();
     this.el["contacts-title"].hidden = this.constructor.view === "contacts";
     this.el["relay-settings"].hidden = !config.relay;
     this.renderDirectory();
@@ -551,6 +563,7 @@ class SimsonCallCard extends HTMLElement {
     if (snapshot.remembered !== this.snapshot.remembered) this.el.remember.checked = Boolean(snapshot.remembered);
     this.snapshot = snapshot;
     this.viewAccess = access;
+    this.renderLineChoice();
     const { call, connection, message, local, remote } = snapshot;
     const view = this.constructor.view;
     const { primary, media, shareCamera } = access;
