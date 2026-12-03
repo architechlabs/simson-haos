@@ -21,6 +21,13 @@ from .const import (
 from .oauth import SimsonOAuth2Implementation
 
 _LOGGER = logging.getLogger(__name__)
+_CALL_SETTINGS = (
+    CONF_BROWSER_EXTENSION,
+    CONF_BROWSER_TRANSFER_CODE,
+    CONF_DEFAULT_EXTENSION,
+    CONF_SCAN_IDLE,
+    CONF_SCAN_ACTIVE,
+)
 
 
 def _select(options: list[tuple[str, str]]) -> SelectSelector:
@@ -31,10 +38,12 @@ class SimsonOptionsFlow(OptionsFlow):
     """Default calling phone and polling speed."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        if user_input is not None:
-            cleaned = {key: value for key, value in user_input.items() if value not in (None, "")}
-            return self.async_create_entry(data=cleaned)
         current = self.config_entry.options
+        if user_input is not None:
+            # The notification companion also stores its assignments in this config entry.
+            options = {key: value for key, value in current.items() if key not in _CALL_SETTINGS}
+            options.update({key: user_input[key] for key in _CALL_SETTINGS if user_input.get(key) not in (None, "")})
+            return self.async_create_entry(data=options)
         schema = vol.Schema({
             vol.Required(CONF_BROWSER_EXTENSION, default=current.get(CONF_BROWSER_EXTENSION, DEFAULT_BROWSER_EXTENSION)):
                 vol.All(str, vol.Match(r"^[1-9][0-9]{1,7}$")),

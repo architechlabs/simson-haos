@@ -9,6 +9,54 @@ from playwright.sync_api import expect, sync_playwright
 from browser_native import BUNDLE, Handler
 
 
+def test_phone_recovers_when_its_first_websocket_never_answers_registration():
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(BUNDLE))) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch()
+                page = browser.new_page(viewport={"width": 375, "height": 720})
+                page_errors = []
+                page.on("pageerror", lambda error: page_errors.append(str(error)))
+                connections = []
+
+                def sip(socket):
+                    connections.append(socket)
+                    if len(connections) == 1:
+                        return
+
+                    def register(request):
+                        if not isinstance(request, str) or not request.startswith("REGISTER "):
+                            return
+                        headers = dict(line.split(": ", 1) for line in request.split("\r\n")[1:] if ": " in line)
+                        contact = headers["Contact"].split(">", 1)[0] + ">"
+                        socket.send("\r\n".join([
+                            "SIP/2.0 200 OK", f"Via: {headers['Via']}", f"From: {headers['From']}",
+                            f"To: {headers['To']};tag=fixture", f"Call-ID: {headers['Call-ID']}",
+                            f"CSeq: {headers['CSeq']}", f"Contact: {contact};expires=180", "Content-Length: 0", "", "",
+                        ]))
+
+                    socket.on_message(register)
+
+                page.route_web_socket("wss://voice.fixture.invalid:17443/", sip)
+                page.goto(f"http://127.0.0.1:{server.server_port}")
+                page.evaluate("""async () => {
+                    await customElements.whenDefined('simson-v2-call-card');
+                    const card = document.createElement('simson-v2-call-card');
+                    card.setConfig({realm: 'voice.fixture.invalid', websocket: 'wss://voice.fixture.invalid:17443',
+                        extension: '1040'});
+                    document.querySelector('main').append(card);
+                }""")
+                page.get_by_label("SIP password").fill("fixture_only_long_sip_password_1234567890")
+                page.get_by_role("button", name="Connect", exact=True).click()
+                expect(page.locator("#state")).to_have_text("Ready", timeout=20_000)
+                assert len(connections) == 2
+                assert not page_errors
+                browser.close()
+        finally:
+            server.shutdown()
+
+
 def test_late_video_plays_while_audio_waits_for_user_interaction():
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(BUNDLE))) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()

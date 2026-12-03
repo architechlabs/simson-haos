@@ -40,6 +40,29 @@ test("a rejected renewal gets one fresh-transport retry before asking for creden
   assert.match(message, /Try your current SIP password first/);
 });
 
+test("a stalled registration replaces its agent and continues despite a stale WebView network flag", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(Math, "random", () => 0);
+  Object.defineProperty(navigator, "onLine", { value: false, configurable: true });
+  t.after(() => { delete navigator.onLine; });
+  const phone = new BrowserPhone(line, () => {});
+  const steps = [];
+  phone.ua = {
+    transport: { disconnect: async () => { steps.push("disconnect"); } },
+    stop: async () => { steps.push("stop"); },
+  };
+  phone.startAgent = async () => { steps.push("start"); };
+  phone.replaceAgent = true;
+  phone.reconnect();
+  assert.equal(phone.connection, "reconnecting");
+  t.mock.timers.tick(1_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(steps, ["disconnect", "stop", "start"]);
+  assert.equal(phone.replaceAgent, false);
+});
+
 test("split cards share one call, with one controller and one media player", (t) => {
   const dock = new Map();
   const joins = [];

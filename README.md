@@ -108,7 +108,7 @@ Home Assistant acts as you: it can never do more than your Simson role allows.
 
 ## Build your own: handset relay controls
 
-A small runtime loaded on Home Assistant pages lets scripts and custom dashboards start handset relay calls and observe workspace call events. The browser phone has a separate SIP session and reports its state through the `simson:browser_call` event.
+A small runtime loaded on Home Assistant pages lets scripts and custom dashboards start handset relay calls and observe the calls started by that page. The browser phone has a separate SIP session and reports its state through the `simson:browser_call` event.
 
 ```js
 window.simson.call("1201", "1202");                 // place a call
@@ -120,10 +120,9 @@ window.simson.mount(element);                       // render the live-call view
 window.simson.registerTransport(myTransport);       // plug in browser audio and video
 ```
 
-The same events are DOM events on `window` (`simson:incoming`, `simson:answered`,
-`simson:ended`, `simson:missed`, `simson:media`) and Home Assistant bus events
-(`simson_call_event`), so a button-card, a script or an automation can react without
-any JavaScript.
+Relay call updates are DOM events on `window` (`simson:incoming`, `simson:answered`,
+`simson:ended`, `simson:missed`, `simson:media`). Home Assistant automations can
+use the separate workspace-wide `simson_call_event` bus event.
 
 **Microphone and camera.** When a call is placed through a transport that uses the
 browser for audio, the browser asks for the microphone (and the camera for a video

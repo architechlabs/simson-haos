@@ -153,16 +153,30 @@ export class BrowserPhone {
   }
 
   async connect(password) {
-    const uri = UserAgent.makeURI(`sip:${this.config.extension}@${this.config.registrationRealm}`);
     const rawPassword = String(password);
     if (rawPassword.length < 8 || rawPassword.length > 256 || /[\u0000-\u001f\u007f]/.test(rawPassword)) {
       throw new Error("Enter the SIP password for this extension.");
     }
+    this.password = rawPassword;
+    this.update({ connection: "connecting", message: "" });
+    globalThis.addEventListener("online", this.resumeNetwork);
+    globalThis.addEventListener("focus", this.resumeNetwork);
+    globalThis.addEventListener("pageshow", this.resumeNetwork);
+    document.addEventListener("visibilitychange", this.resumeVisible);
+    try {
+      await this.startAgent();
+    } catch {
+      this.reconnect();
+    }
+  }
+
+  async startAgent() {
+    const uri = UserAgent.makeURI(`sip:${this.config.extension}@${this.config.registrationRealm}`);
     const factory = Web.defaultMediaStreamFactory();
-    this.ua = new UserAgent({
+    const ua = new UserAgent({
       uri,
       authorizationUsername: this.config.extension,
-      authorizationPassword: rawPassword,
+      authorizationPassword: this.password,
       logConfiguration: false,
       logBuiltinEnabled: false,
       noAnswerTimeout: 45,
@@ -172,36 +186,47 @@ export class BrowserPhone {
         peerConnectionConfiguration: { iceServers: this.iceServers, bundlePolicy: "balanced", rtcpMuxPolicy: "require" },
       }, Boolean(this.config.siteId)),
       delegate: {
-        onConnect: () => { if (!this.closed && this.registerer) void this.register(); },
-        onDisconnect: () => { if (!this.closed && !this.reconnectRunning) this.reconnect(); },
-        onInvite: (invite) => this.incoming(invite),
+        onConnect: () => { if (current()) void this.register(); },
+        onDisconnect: () => { if (current() && !this.reconnectRunning) this.reconnect(); },
+        onInvite: (invite) => { if (current()) this.incoming(invite); },
       },
     });
-    this.registerer = new PhoneRegisterer(this.ua, {
-      onAccept: () => this.registrationAccepted(),
-      onReject: ({ message }) => this.registrationRejected(message.statusCode),
-      onRedirect: () => this.reconnect(),
+    this.ua = ua;
+    const current = () => !this.closed && this.ua === ua;
+    const registerer = new PhoneRegisterer(ua, {
+      onAccept: () => { if (current()) this.registrationAccepted(); },
+      onReject: ({ message }) => { if (current()) this.registrationRejected(message.statusCode); },
+      onRedirect: () => { if (current()) this.reconnect(); },
     });
-    this.registerer.stateChange.addListener((state) => {
-      if (this.closed) return;
+    this.registerer = registerer;
+    registerer.stateChange.addListener((state) => {
+      if (!current()) return;
       if (state === RegistererState.Unregistered && this.connection === "ready") {
         this.reconnect();
       }
     });
-    this.update({ connection: "connecting", message: "" });
-    globalThis.addEventListener("online", this.resumeNetwork);
-    globalThis.addEventListener("focus", this.resumeNetwork);
-    globalThis.addEventListener("pageshow", this.resumeNetwork);
-    document.addEventListener("visibilitychange", this.resumeVisible);
-    try {
-      await this.ua.start();
-    } catch {
-      this.reconnect();
-    }
+    registerer.waitingChange.addListener((waiting) => {
+      if (!current()) return;
+      clearTimeout(this.registrationTimer);
+      if (waiting) {
+        // A WebView can retain an open socket without delivering the SIP reply.
+        this.registrationTimer = setTimeout(() => {
+          if (!current() || !registerer.waiting) return;
+          this.replaceAgent = true;
+          this.reconnect();
+        }, 12_000);
+      } else {
+        // SIP.js drops a reply with no matching Contact without calling onReject.
+        queueMicrotask(() => {
+          if (current() && !registerer.waiting && registerer.state !== RegistererState.Registered) this.reconnect();
+        });
+      }
+    });
+    await ua.start();
   }
 
   async register() {
-    if (this.closed || this.registerPending) return;
+    if (this.closed || this.registerPending || this.registerer.waiting) return;
     this.registerPending = true;
     try {
       await this.registerer.register();
@@ -220,6 +245,7 @@ export class BrowserPhone {
     this.retryNotBefore = 0;
     this.retriedRejectedRenewal = false;
     this.replaceTransport = false;
+    this.replaceAgent = false;
     this.lastAccepted = Date.now();
     this.update({ connection: "ready", message: "" });
   }
@@ -247,13 +273,27 @@ export class BrowserPhone {
   reconnect(immediate = false) {
     if (this.closed || this.timer) return;
     const attempt = Math.min(this.retry++, retryDelays.length - 1);
-    this.update({ connection: "reconnecting", message: "Trying to restore the secure connection." });
+    this.update({ connection: "reconnecting", message: navigator.onLine === false ?
+      "Waiting for this device to reconnect to the network." : attempt >= 3 ?
+        "The SIP server isn’t responding. Check that the app can reach the secure Home Assistant address and try Wi-Fi or mobile data." :
+        "Trying to restore the secure SIP connection." });
     this.timer = setTimeout(async () => {
       this.timer = undefined;
       if (this.closed) return;
-      if (navigator.onLine === false) { this.reconnect(); return; }
       this.reconnectRunning = true;
       try {
+        if (this.replaceAgent) {
+          if (this.call) { this.reconnect(); return; }
+          const old = this.ua;
+          this.ua = null;
+          clearTimeout(this.registrationTimer);
+          await old.transport.disconnect().catch(() => {});
+          void old.stop().catch(() => {});
+          if (this.closed) return;
+          this.replaceAgent = false;
+          await this.startAgent();
+          return;
+        }
         if (this.replaceTransport && !this.call && this.ua.isConnected()) {
           this.replaceTransport = false;
           await this.ua.transport.disconnect();
@@ -394,12 +434,24 @@ export class BrowserPhone {
   async close(message = "") {
     if (this.closed) return;
     this.closed = true;
+    this.password = null;
     clearTimeout(this.timer);
+    clearTimeout(this.registrationTimer);
     globalThis.removeEventListener("online", this.resumeNetwork);
     globalThis.removeEventListener("focus", this.resumeNetwork);
     globalThis.removeEventListener("pageshow", this.resumeNetwork);
     document.removeEventListener("visibilitychange", this.resumeVisible);
-    await this.ua?.stop().catch(() => {});
+    const ua = this.ua;
+    if (ua) {
+      let closeTimer;
+      await Promise.race([ua.stop().catch(() => {}), new Promise((resolve) => {
+        closeTimer = setTimeout(() => {
+          void ua.transport.disconnect().catch(() => {});
+          resolve();
+        }, 2_500);
+      })]);
+      clearTimeout(closeTimer);
+    }
     this.update({ call: null, connection: "offline", message });
   }
 }

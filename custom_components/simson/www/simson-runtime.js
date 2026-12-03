@@ -68,6 +68,7 @@ class Manager {
   constructor() {
     this.settings = loadSettings();
     this.calls = new Map();
+    this.startedHere = new Set();
     this.transports = [phoneTransport];
     this.transport = phoneTransport;
     this._connection = null;
@@ -95,6 +96,15 @@ class Manager {
       this._attachTimer = setTimeout(() => this._start(), document.visibilityState === "hidden" ? 2000 : 400);
       return;
     }
+    const user = hass.user?.id ?? null;
+    if (this._user !== user) {
+      this._user = user;
+      this.startedHere.clear();
+      this.calls.clear();
+      this._dismissed.clear();
+      this._releaseMedia();
+      this._render();
+    }
     if (this._connection === hass.connection) return;
     for (const unsubscribe of this._unsubs.splice(0)) void Promise.resolve(unsubscribe()).catch(() => {});
     this._connection = hass.connection;
@@ -104,8 +114,8 @@ class Manager {
   async _subscribe(connection) {
     const subscriptions = [];
     try {
-      subscriptions.push(await connection.subscribeEvents((event) => this._onBus(event.data || {}), "simson_call_event"));
-      subscriptions.push(await connection.subscribeEvents((event) => { if (this._isOurs(event.data?.entity_id)) this._refresh(); }, "state_changed"));
+      subscriptions.push(await connection.subscribeEvents((event) => { if (this._connection === connection) this._onBus(event.data || {}); }, "simson_call_event"));
+      subscriptions.push(await connection.subscribeEvents((event) => { if (this._connection === connection && this._isOurs(event.data?.entity_id)) this._refresh(); }, "state_changed"));
       if (this._connection !== connection) return;
       this._unsubs = subscriptions.splice(0);
       this._refresh();
@@ -128,8 +138,13 @@ class Manager {
   _refresh() {
     const hass = this._hass();
     if (!hass) return;
-    const sensor = Object.values(hass.states || {}).find((state) => state.attributes?.simson_calls);
-    const live = (sensor?.attributes?.calls || []).filter((call) => LIVE.includes(call.phase));
+    if ((hass.user?.id ?? null) !== this._user) { this._start(); return; }
+    // Workspace sensors are for monitoring. The relay UI may control only calls
+    // initiated here. Native SIP calls are rendered by their own phone session.
+    const live = this.startedHere.size ? Object.values(hass.states || {})
+      .filter((state) => state.attributes?.simson_calls)
+      .flatMap((state) => state.attributes.calls || [])
+      .filter((call) => this.startedHere.has(call.id) && LIVE.includes(call.phase)) : [];
     const seen = new Set();
     for (const call of live) {
       seen.add(call.id);
@@ -144,9 +159,11 @@ class Manager {
   }
 
   _onBus(data) {
+    if ((this._hass()?.user?.id ?? null) !== this._user || !this.startedHere.has(data.call_id)) return;
     if (data.event === "ended" || data.event === "missed") {
       const call = this.calls.get(data.call_id) || { id: data.call_id, phase: "ended" };
       this.calls.delete(data.call_id);
+      this.startedHere.delete(data.call_id);
       emit(data.event, { ...call, ...data });
       this._dismissed.delete(data.call_id);
       if (!this.calls.size) this._releaseMedia();
@@ -172,9 +189,16 @@ class Manager {
   }
 
   async _place(hass, from, to, options, media) {
+    const user = hass.user?.id ?? null;
     const [result] = await Promise.all([this.transport.call(hass, from, to, { ...options, media }), media.catch(() => null)]);
-    this._refresh();
-    return result?.response ?? result;
+    const response = result?.response ?? result;
+    if (typeof response?.call_id === "string" && (this._hass()?.user?.id ?? null) === user) {
+      this._start();
+      this.startedHere.add(response.call_id);
+      if (this.startedHere.size > 64) this.startedHere.delete(this.startedHere.values().next().value);
+      this._refresh();
+    }
+    return response;
   }
 
   // Ask for permission now so the browser prompt is answered while the call is

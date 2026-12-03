@@ -19,6 +19,7 @@ HARNESS = """<!doctype html><meta charset=utf-8><body>
   const state = (entity_id, value, attributes) => ({ entity_id, state: value, attributes });
   window.calls = [];
   window.hass = {
+    user: {id: new URLSearchParams(location.search).get('user') || 'nitish'},
     states: {
       "binary_sensor.kitchen": state("binary_sensor.kitchen", "on", { simson_extension: "1201", name: "Kitchen", enabled: true, gateway: false }),
       "binary_sensor.hall": state("binary_sensor.hall", "off", { simson_extension: "1202", name: "Hall", enabled: true, gateway: false }),
@@ -31,7 +32,7 @@ HARNESS = """<!doctype html><meta charset=utf-8><body>
       window.calls.push(["ws", message]);
       if (window.failCalls) throw new Error("Extension 1202 is turned off.");
       if (message.service === "get_call_history") return { response: { calls: [{ phase: "ended", started_at: "2026-11-20T10:00:00Z", answered: true, duration_seconds: 42 }] } };
-      return { response: { call_id: "new-call", state: "queued" } };
+      return { response: { call_id: window.nextCallId || "new-call", state: "queued" } };
     },
   };
   document.getElementById("ha").hass = window.hass;
@@ -41,6 +42,10 @@ HARNESS = """<!doctype html><meta charset=utf-8><body>
     (subs.state_changed || []).forEach((cb) => cb({ data: { entity_id: "sensor.active" } }));
   };
   window.pushBus = (data) => (subs.simson_call_event || []).forEach((cb) => cb({ data }));
+  window.startRelay = async (id) => {
+    window.nextCallId = id;
+    return window.simson.call('1201', '1202');
+  };
   window.heard = [];
   import("/simson-card.js").then(() => {
     window.definedAtLoad = ["simson-card", "simson-relay-card", "simson-dialer-card", "simson-phones-card", "simson-live-call-card", "simson-add-phone-card"].every((name) => !!customElements.get(name));
@@ -242,17 +247,18 @@ def test_a_media_transport_asks_for_permission_the_moment_call_is_pressed(site, 
 
 def test_a_blocked_microphone_shows_a_clear_message(site, page):
     open_page(page, site)
-    page.evaluate("""() => { window.media.deny = true; window.simson.registerTransport({ name: "browser", media: true, call: async () => ({}), hangup: async () => {} }); }""")
-    page.evaluate("window.simson.call('1201', '1202')")
+    page.evaluate("""() => { window.media.deny = true; window.simson.registerTransport({ name: "browser", media: true, call: async () => ({call_id: 'c1'}), hangup: async () => {} }); }""")
+    page.evaluate("window.startRelay('c1')")
     page.evaluate("window.pushCalls([{ id: 'c1', phase: 'ringing', started_at: new Date().toISOString() }])")
     notice = overlay(page).get_by_role("alert").first
     notice.wait_for()
     assert "blocked" in notice.text_content()
 
 
-def test_an_incoming_call_appears_on_any_page_without_a_card(site, page):
+def test_a_local_relay_call_appears_without_a_card_and_clears_on_end(site, page):
     open_page(page, site, cards="")
     assert page.locator("simson-card").count() == 0
+    page.evaluate("window.startRelay('c1')")
     page.evaluate("window.pushCalls([{ id: 'c1', phase: 'ringing', started_at: new Date().toISOString() }])")
     dialog = overlay(page).get_by_role("dialog")
     dialog.wait_for()
@@ -273,6 +279,7 @@ def test_an_incoming_call_appears_on_any_page_without_a_card(site, page):
 def test_developers_can_turn_the_overlay_off_and_still_get_events(site, page):
     open_page(page, site, cards="")
     page.evaluate("window.simson.configure({ overlay: false })")
+    page.evaluate("window.startRelay('c2')")
     page.evaluate("window.pushCalls([{ id: 'c2', phase: 'ringing', started_at: new Date().toISOString() }])")
     page.wait_for_function("window.heard.length === 1")
     assert overlay(page).count() == 0
@@ -286,9 +293,25 @@ def test_the_live_call_view_can_be_mounted_in_a_custom_dashboard(site, page):
     page.evaluate("window.simson.configure({ overlay: false })")
     inner = impl_ready(page, "simson-live-call-card")
     assert "No call in progress" in page.locator("simson-live-call-card simson-call-view").evaluate("(view) => view.shadowRoot.textContent")
+    page.evaluate("window.startRelay('c3')")
     page.evaluate("window.pushCalls([{ id: 'c3', phase: 'active', started_at: new Date().toISOString(), connected_at: new Date().toISOString() }])")
     page.locator("simson-live-call-card simson-call-view").get_by_text("In call").wait_for()
     assert inner.count() == 1
+
+
+def test_another_users_active_call_never_opens_the_overlay_or_call_controls(site, page):
+    open_page(page, site, cards="simson-live-call-card")
+    impl_ready(page, "simson-live-call-card")
+    other = page.context.new_page()
+    other.goto(f"{site}/harness.html?user=adarsh")
+    other.wait_for_function("window.__subs.simson_call_event?.length === 1")
+    other.evaluate("window.startRelay('adarsh-call')")
+    for viewer in (other, page):
+        viewer.evaluate("window.pushCalls([{ id: 'adarsh-call', phase: 'active' }])")
+    assert overlay(other).get_by_text("In call").is_visible()
+    page.evaluate("window.pushBus({ event: 'ended', call_id: 'adarsh-call' })")
+    assert page.evaluate("window.simson.calls.length === 0 && window.heard.length === 0")
+    assert page.get_by_text("No call in progress.").is_visible()
 
 
 def test_focused_cards_render_only_their_part(site, page):

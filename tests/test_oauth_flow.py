@@ -8,6 +8,27 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 
+
+async def test_changing_the_screen_extension_preserves_user_assignments():
+    pytest.importorskip("homeassistant")
+    from types import SimpleNamespace
+
+    from custom_components.simson.config_flow import SimsonOptionsFlow
+
+    routes = {"endpoint-101": {"extension": "101", "user_id": "ha-user", "devices": [], "dashboard_path": "/dashboard-call/0"}}
+    stored = {"browser_extension": "100", "browser_transfer_code": "*3", "routes": routes, "notifications_enabled": False}
+
+    class Flow(SimsonOptionsFlow):
+        @property
+        def config_entry(self):
+            return SimpleNamespace(options=stored)
+
+    result = await Flow().async_step_init({"browser_extension": "101", "browser_transfer_code": "", "scan_interval_idle": 40})
+
+    assert result["data"] == {"browser_extension": "101", "scan_interval_idle": 40, "routes": routes, "notifications_enabled": False}
+    assert stored["browser_extension"] == "100"
+
+
 async def test_add_simson_uses_the_builtin_oauth_client(tmp_path, monkeypatch):
     pytest.importorskip("homeassistant")
     from aiohttp import web
