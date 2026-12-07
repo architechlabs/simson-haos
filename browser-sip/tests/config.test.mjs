@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { dialDestination, extension, readConfig, sipDestination } from "../src/config.js";
-import { BrowserPhone, browserIceServers, hasRoutedAudioCandidate, supportsVideo } from "../src/browser-phone.js";
+import { BrowserPhone, browserIceServers, hasRoutedAudioCandidate, sipVideoCodecs, supportsVideo } from "../src/browser-phone.js";
 
 const config = {
   realm: "office.sip.example.net",
@@ -68,6 +68,20 @@ test("only a negotiated nonzero video m-line enables the incoming video controls
   assert.ok(supportsVideo("v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n"));
   assert.equal(supportsVideo("v=0\r\nm=video 0 UDP/TLS/RTP/SAVPF 96\r\n"), false);
   assert.equal(supportsVideo(undefined), false);
+});
+
+test("offers packetization mode 1 constrained baseline before Safari's high-profile H.264", () => {
+  const codec = (profile, mode) => ({
+    mimeType: "video/H264", clockRate: 90_000, sdpFmtpLine: `level-asymmetry-allowed=1;packetization-mode=${mode};profile-level-id=${profile}`,
+  });
+  const high = codec("640c1f", 1);
+  const baseline = codec("42e01f", 1);
+  const baselineModeZero = codec("42e01f", 0);
+  const rtx = { mimeType: "video/rtx", clockRate: 90_000 };
+  const vp8 = { mimeType: "video/VP8", clockRate: 90_000 };
+  assert.deepEqual(sipVideoCodecs([high, baselineModeZero, baseline, rtx, vp8]), [baseline, high, baselineModeZero, rtx]);
+  assert.deepEqual(sipVideoCodecs([high, rtx]), [high, rtx]);
+  assert.deepEqual(sipVideoCodecs([vp8, rtx]), []);
 });
 
 test("the managed browser sends a routable audio candidate on the first SIP offer", () => {

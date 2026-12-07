@@ -39,6 +39,21 @@ function browserHasH264() {
   return RTCRtpReceiver.getCapabilities("video")?.codecs.some((codec) => codec.mimeType.toLowerCase() === "video/h264");
 }
 
+export function sipVideoCodecs(capabilities) {
+  const h264 = capabilities.filter(({ mimeType }) => mimeType.toLowerCase() === "video/h264");
+  if (!h264.length) return [];
+  const modeOneBaseline = ({ sdpFmtpLine = "" }) =>
+    /(?:^|;)\s*packetization-mode=1\s*(?:;|$)/i.test(sdpFmtpLine) &&
+    /(?:^|;)\s*profile-level-id=(?:42[4-7c-f]0|4d[89a-f]0|58[c-f]0)[0-9a-f]{2}\s*(?:;|$)/i.test(sdpFmtpLine);
+  // The SIP bridge can select the first H.264 offer by codec name before it
+  // sees the handset's answer. Lead with WebRTC's common profile and mode.
+  return [
+    ...h264.filter(modeOneBaseline),
+    ...h264.filter(codec => !modeOneBaseline(codec)),
+    ...capabilities.filter(({ mimeType }) => mimeType.toLowerCase() === "video/rtx"),
+  ];
+}
+
 function mediaOptions(video, camera) {
   return { constraints: { audio: audioConstraints, video: camera ? videoConstraints : false }, receiveVideo: video };
 }
@@ -67,13 +82,8 @@ class PhoneMedia extends Web.SessionDescriptionHandler {
     for (const item of videos) {
       if (!options?.receiveVideo) item.direction = "inactive";
       else if (!item.sender.track && item.direction !== "inactive") item.direction = "recvonly";
-      // Prefer H.264 across both phone legs. Keep RTX capabilities so the
-      // browser can negotiate retransmissions associated with that codec.
-      const capabilities = RTCRtpReceiver.getCapabilities("video")?.codecs ?? [];
-      const codecs = capabilities.filter((codec) => /^(video\/h264|video\/rtx)$/i.test(codec.mimeType));
-      if (codecs.some((codec) => codec.mimeType.toLowerCase() === "video/h264")) {
-        item.setCodecPreferences?.(codecs);
-      }
+      const codecs = sipVideoCodecs(RTCRtpReceiver.getCapabilities("video")?.codecs ?? []);
+      if (codecs.length) item.setCodecPreferences?.(codecs);
     }
   }
 }
