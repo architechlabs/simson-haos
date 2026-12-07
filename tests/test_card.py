@@ -344,7 +344,7 @@ def test_phone_cards_never_offer_provisioning(site, page):
 
 def test_browser_phone_embeds_existing_transport_and_preserves_it_on_ha_updates(site, page):
     open_page(page, site, cards="")
-    page.route("**/browser-sip/simson-call-card.js", lambda route: route.fulfill(
+    page.route("**/browser-sip/simson-call-card.js?*", lambda route: route.fulfill(
         status=200, content_type="text/javascript", body="""
         customElements.define("simson-v2-call-card", class extends HTMLElement {
           setConfig(value) { this.textContent = "Browser extension " + value.extension; }
@@ -433,8 +433,12 @@ def test_default_card_only_offers_lines_assigned_to_the_signed_in_user(site, pag
                 previous.replaceWith(replacement);
             }""")
             card.get_by_text("Extension 1202", exact=True).wait_for()
-            card.get_by_role("button", name="Change extension").click()
-            card.get_by_label("Your Simson extension").select_option("1201")
+            card.get_by_label("SIP extension", exact=True).fill("100")
+            card.get_by_label("SIP password").fill("fixture_only")
+            card.get_by_role("button", name="Connect", exact=True).click()
+            assert "available to your Home Assistant account" in card.get_by_label("SIP extension", exact=True).evaluate("input => input.validationMessage")
+            card.get_by_label("SIP extension", exact=True).fill("1201")
+            card.get_by_role("button", name="Connect", exact=True).click()
             card.get_by_text("Extension 1201", exact=True).wait_for()
     assert card.get_by_text("Extension 100", exact=True).count() == 0
 
@@ -462,6 +466,68 @@ def test_slow_assignment_never_opens_the_default_extension_login(site, page):
     card.get_by_text("Extension 101", exact=True).wait_for()
     assert card.get_by_label("SIP password").count() == 1
     assert card.get_by_text("Extension 100", exact=True).count() == 0
+
+
+def test_each_browser_keeps_its_own_extension_when_the_shared_default_changes(site, page):
+    def setup(device, default):
+        open_page(device, site, relay=False)
+        card = impl_ready(device)
+        device.evaluate("""(defaultLine) => {
+          const impl = document.querySelector("simson-card").shadowRoot.querySelector("simson-card-impl");
+          const states = { ...window.hass.states, "sensor.office_voice": { attributes: {
+            simson_voice: true, config_entry_id: "office", site_id: "22222222-2222-4222-8222-222222222222",
+            browser_extension: defaultLine, browser_endpoint_ready: true, sip_realm: "sip.example.net", sip_wss_port: 7443,
+          }}};
+          for (const number of ["100", "101", "102"]) {
+            states["binary_sensor.line_" + number] = { state: "off", attributes: {
+              simson_extension: number, config_entry_id: "office", enabled: true,
+              outbound_routes: [{name: "Office line", prefix: "*809"}],
+            }};
+          }
+          impl.hass = { ...window.hass, states, user: { id: "admin", is_admin: true }, connection: {
+            sendMessagePromise: async () => ({ calls: [], extensions: ["100"] }),
+          }};
+        }""", default)
+        return card
+
+    registrations = []
+
+    def sip(socket):
+        def register(request):
+            if not isinstance(request, str) or not request.startswith("REGISTER "):
+                return
+            headers = dict(line.split(": ", 1) for line in request.split("\r\n")[1:] if ": " in line)
+            registrations.append(headers["To"].split("sip:", 1)[1].split("@", 1)[0])
+            contact = headers["Contact"].split(">", 1)[0] + ">"
+            socket.send("\r\n".join([
+                "SIP/2.0 200 OK", f"Via: {headers['Via']}", f"From: {headers['From']}",
+                f"To: {headers['To']};tag=fixture", f"Call-ID: {headers['Call-ID']}",
+                f"CSeq: {headers['CSeq']}", f"Contact: {contact};expires=180", "Content-Length: 0", "", "",
+            ]))
+
+        socket.on_message(register)
+
+    def connect(card, extension):
+        card.get_by_label("SIP extension", exact=True).fill(extension)
+        card.get_by_label("SIP password").fill("fixture_only")
+        card.get_by_role("button", name="Connect", exact=True).click()
+        playwright.expect(card.locator("#state")).to_have_text("Ready")
+
+    page.route_web_socket("wss://sip.example.net:7443/", sip)
+    original = setup(page, "100")
+    connect(original, "101")
+    with page.context.browser.new_context() as other:
+        device = other.new_page()
+        device.route_web_socket("wss://sip.example.net:7443/", sip)
+        added = setup(device, "102")
+        connect(added, "102")
+        playwright.expect(original.locator("#state")).to_have_text("Ready")
+        playwright.expect(original.get_by_text("Extension 101", exact=True)).to_be_visible()
+        assert registrations == ["101", "102"]
+        assert original.locator("#outbound-route option").evaluate_all("options => options.map(option => option.value)") == ["*809"]
+
+    original = setup(page, "102")
+    playwright.expect(original.get_by_label("SIP extension", exact=True)).to_have_value("101")
 
 
 def test_legacy_card_keeps_an_explicit_handset_relay_mode(site, page):

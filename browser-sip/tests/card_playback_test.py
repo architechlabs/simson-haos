@@ -2,6 +2,7 @@
 
 from functools import partial
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 import threading
 
 import pytest
@@ -75,16 +76,22 @@ def test_phone_recovers_when_its_first_websocket_cannot_register(managed_line):
             server.shutdown()
 
 
-def test_late_video_plays_while_audio_waits_for_user_interaction():
+@pytest.mark.parametrize("engine", ["chromium", "webkit"])
+def test_late_video_plays_while_audio_waits_for_user_interaction(engine):
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(BUNDLE))) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             with sync_playwright() as playwright:
-                browser = playwright.chromium.launch()
+                browser_type = getattr(playwright, engine)
+                if engine == "webkit" and not Path(browser_type.executable_path).exists():
+                    pytest.skip("Playwright WebKit is not installed")
+                browser = browser_type.launch()
                 page = browser.new_page(viewport={"width": 375, "height": 720})
                 page_errors = []
                 page.on("pageerror", lambda error: page_errors.append(str(error)))
                 page.goto(f"http://127.0.0.1:{server.server_port}")
+                if not page.evaluate("typeof HTMLCanvasElement.prototype.captureStream === 'function' && typeof AudioContext === 'function'"):
+                    pytest.skip(f"{engine} runtime has no capture support for this fixture")
                 page.evaluate("""async () => {
                     await customElements.whenDefined('simson-v2-call-card');
                     const card = document.createElement('simson-v2-call-card');
@@ -100,8 +107,9 @@ def test_late_video_plays_while_audio_waits_for_user_interaction():
                     const remote = audioContext.createMediaStreamDestination().stream;
                     const nativePlay = HTMLMediaElement.prototype.play;
                     let audioAllowed = false;
+                    let videoAllowed = false;
                     HTMLMediaElement.prototype.play = function () {
-                        if (!this.muted && !audioAllowed) {
+                        if ((this.id === 'remote' && !videoAllowed) || (!this.muted && !audioAllowed)) {
                             return Promise.reject(new DOMException('User gesture required', 'NotAllowedError'));
                         }
                         return nativePlay.call(this);
@@ -109,6 +117,7 @@ def test_late_video_plays_while_audio_waits_for_user_interaction():
                     const snapshot = {connection: 'ready', call: {phase: 'active', peer: '1042', video: true}, remote};
                     card.binding.group.phone = {incomingVideoState: async () => 'no-frames'};
                     card.render(snapshot);
+                    const audio = card.el['remote-audio'].srcObject;
                     window.fixture = {
                         startVideo() {
                             let frame = 0;
@@ -118,10 +127,13 @@ def test_late_video_plays_while_audio_waits_for_user_interaction():
                             }, 60);
                             remote.addTrack(camera);
                             card.render(snapshot);
+                            if (card.el.remote.srcObject.getAudioTracks().length || audio !== card.el['remote-audio'].srcObject ||
+                                audio.getVideoTracks().length) throw new Error('Players must retain independent media tracks');
                             card.shadowRoot.querySelector('#remote').requestVideoFrameCallback(() => {
                                 window.remoteFrameRendered = true;
                             });
                         },
+                        unmuteVideo() { videoAllowed = true; camera.dispatchEvent(new Event('unmute')); },
                         allowAudio() { audioAllowed = true; },
                         end() { card.render({connection: 'ready', call: null}); },
                     };
@@ -131,6 +143,7 @@ def test_late_video_plays_while_audio_waits_for_user_interaction():
                 play = page.get_by_role("button", name="Play call media")
                 expect(play).to_be_visible()
                 page.evaluate("window.fixture.startVideo()")
+                page.evaluate("window.fixture.unmuteVideo()")
                 page.wait_for_function("window.remoteFrameRendered === true")
                 expect(wait).to_be_hidden()
                 expect(play).to_be_visible()

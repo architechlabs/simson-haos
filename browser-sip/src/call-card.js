@@ -17,7 +17,7 @@ template.innerHTML = `
   <ha-card>
     <header>
       <div class="heading"><img class="brand-mark" src="${new URL("brand/icon.png", import.meta.url).href}" alt="" width="36" height="36"><div><h2 id="title"></h2><p id="identity"></p></div></div>
-      <div class="header-actions"><span id="state" class="state" role="status" hidden></span><button id="line-choice" type="button" hidden>Change extension</button><a id="line-settings" href="/config/integrations/integration/simson" hidden>Extension settings</a></div>
+      <div class="header-actions"><span id="state" class="state" role="status" hidden></span><button id="line-choice" type="button" hidden>Change extension</button></div>
     </header>
     <section class="card-preview" id="card-preview" hidden>
       <span class="card-icon"><ha-icon id="view-icon" aria-hidden="true"></ha-icon></span>
@@ -29,6 +29,7 @@ template.innerHTML = `
       <p class="hint" id="idle-view" hidden></p>
       <form id="login">
         <p class="hint" id="registration-hint"></p>
+        <label id="extension-choice" hidden>SIP extension<input id="extension" inputmode="numeric" pattern="[1-9][0-9]{1,7}" maxlength="8" autocomplete="off" required disabled></label>
         <label>SIP password<input id="password" type="password" required maxlength="256" autocomplete="off"></label>
         <details id="relay-settings" hidden>
           <summary>Network relay</summary>
@@ -118,6 +119,12 @@ class SimsonCallCard extends HTMLElement {
     this.snapshot = idleSnapshot;
     this.viewAccess = { primary: true, media: true, shareCamera: false };
     this.blockedPlayers = new Set();
+    this.playAttempts = new WeakMap();
+    this.el.remote.muted = true;
+    this.el.remote.playsInline = true;
+    this.resumeMedia = () => {
+      if (document.visibilityState !== "hidden" && this.snapshot.call) this.playMedia();
+    };
     this.receive = (snapshot, shared) => this.render(snapshot, shared);
     this.el.login.addEventListener("submit", (event) => { event.preventDefault(); void this.connect(); });
     this.el.password.addEventListener("focus", preparePhone, { once: true });
@@ -134,7 +141,15 @@ class SimsonCallCard extends HTMLElement {
     this.el["answer-camera"].addEventListener("click", () => void this.phone?.answer(true));
     this.el.mute.addEventListener("click", () => this.phone?.toggleMute());
     this.el.end.addEventListener("click", () => void this.phone?.end());
-    this.el["line-choice"].addEventListener("click", () => this.pickLine?.());
+    this.el["line-choice"].addEventListener("click", () => {
+      this.editingLine = !this.editingLine;
+      this.el.extension.value = this.config.extension;
+      this.el.extension.setCustomValidity("");
+      this.el.password.value = "";
+      this.render();
+      if (this.editingLine) this.el.extension.focus();
+    });
+    this.el.extension.addEventListener("input", () => this.el.extension.setCustomValidity(""));
     this.el.disconnect.addEventListener("click", () => void this.binding?.group.disconnect(this.snapshot.connection !== "waiting"));
     this.el["enable-ring"].addEventListener("click", () => this.binding?.group.enableRing());
     this.el.people.addEventListener("toggle", () => { if (this.el.people.open) void this.loadPeople(); });
@@ -169,15 +184,19 @@ class SimsonCallCard extends HTMLElement {
     this.renderLineChoice();
   }
 
-  set chooseLine(value) {
-    this.pickLine = value;
+  set lineSelection(value) {
+    this.lines = value;
     this.renderLineChoice();
+    if (this.snapshot.connection === "ready") this.lines?.remember(this.config.extension);
   }
 
   renderLineChoice() {
-    const available = Boolean(this.config?.siteId && !this.snapshot.call);
-    this.el["line-choice"].hidden = !available || !this.pickLine;
-    this.el["line-settings"].hidden = !available || Boolean(this.pickLine) || !this.ha?.user?.is_admin;
+    const available = Boolean(this.lines && this.viewAccess.primary && !this.snapshot.call);
+    this.el["line-choice"].hidden = !available || this.lines.allowed.length < 2 || this.snapshot.connection !== "ready";
+    this.el["line-choice"].textContent = this.editingLine ? "Cancel change" : "Change extension";
+    this.el["extension-choice"].hidden = !available;
+    this.el.extension.disabled = !available;
+    this.el.extension.readOnly = this.lines?.allowed.length === 1;
   }
 
   set directoryData(value) {
@@ -292,6 +311,9 @@ class SimsonCallCard extends HTMLElement {
     if (lineChanged) this.releaseLine();
     else this.leaveSession();
     this.config = config;
+    this.editingLine = false;
+    this.el.extension.value = config.extension;
+    this.el.extension.setCustomValidity("");
     this.preview = false;
     this.updateNotificationLink();
     this.el.title.textContent = config.title;
@@ -338,8 +360,22 @@ class SimsonCallCard extends HTMLElement {
     return editor;
   }
 
-  connectedCallback() { this.attachSession(); this.updateNotificationLink(); }
-  disconnectedCallback() { this.preview = false; this.stopPickupWatch(); this.leaveSession(); this.resetPeople(); this.renderExternalMedia(); }
+  connectedCallback() {
+    this.attachSession();
+    this.updateNotificationLink();
+    document.addEventListener("visibilitychange", this.resumeMedia);
+    window.addEventListener("pageshow", this.resumeMedia);
+  }
+
+  disconnectedCallback() {
+    document.removeEventListener("visibilitychange", this.resumeMedia);
+    window.removeEventListener("pageshow", this.resumeMedia);
+    this.preview = false;
+    this.stopPickupWatch();
+    this.leaveSession();
+    this.resetPeople();
+    this.renderExternalMedia();
+  }
 
   updateNotificationLink() {
     const params = new URLSearchParams(location.search);
@@ -464,7 +500,7 @@ class SimsonCallCard extends HTMLElement {
   }
 
   async connect() {
-    if (!this.config || !this.binding || this.phone) return;
+    if (!this.config || !this.binding || this.snapshot.call) return;
     const relayUser = this.el["relay-user"].value.trim();
     const relayPassword = this.el["relay-password"].value;
     const useRelay = this.config.relay && (relayUser || relayPassword);
@@ -474,10 +510,24 @@ class SimsonCallCard extends HTMLElement {
     }
     const iceServers = useRelay ? [{ urls: this.config.relay, username: relayUser, credential: relayPassword }] : [];
     const password = this.el.password.value;
+    const remember = this.el.remember.checked;
+    const ring = this.el.ring.checked;
+    const extension = this.lines ? this.el.extension.value : this.config.extension;
+    if (extension !== this.config.extension && !this.lines?.select(extension)) {
+      this.el.extension.setCustomValidity("Choose an enabled SIP extension available to your Home Assistant account.");
+      this.el.extension.reportValidity();
+      return;
+    }
+    if (this.phone) {
+      this.editingLine = false;
+      this.el.password.value = "";
+      this.render();
+      return;
+    }
     this.el.password.value = "";
     this.el["relay-user"].value = "";
     this.el["relay-password"].value = "";
-    await this.binding.group.connect(password, iceServers, this.el.ring.checked, this.el.remember.checked);
+    await this.binding?.group.connect(password, iceServers, ring, remember);
   }
 
   renderDialMode() {
@@ -517,23 +567,33 @@ class SimsonCallCard extends HTMLElement {
     }
   }
 
-  playMedia() {
-    for (const player of [this.el["remote-audio"], this.el.remote]) {
+  setPlayerTracks(player, tracks) {
+    const current = player.srcObject?.getTracks() ?? [];
+    if (current.length === tracks.length && tracks.every((track) => current.includes(track))) return false;
+    player.srcObject = tracks.length ? new MediaStream(tracks) : null;
+    this.blockedPlayers.delete(player);
+    return true;
+  }
+
+  playMedia(players = [this.el["remote-audio"], this.el.remote]) {
+    for (const player of players) {
       const stream = player.srcObject;
       if (!stream) continue;
+      const attempt = player.play();
+      this.playAttempts.set(player, attempt);
       const update = (blocked) => {
-        if (player.srcObject !== stream) return;
+        if (player.srcObject !== stream || this.playAttempts.get(player) !== attempt) return;
         if (blocked) this.blockedPlayers.add(player);
         else this.blockedPlayers.delete(player);
         this.el.play.hidden = this.blockedPlayers.size === 0;
       };
-      void player.play().then(() => update(false), () => update(true));
+      void attempt.then(() => update(false), () => update(true));
     }
   }
 
   showFrame() {
     const video = this.el.remote;
-    if (!this.snapshot.call?.video || !video.srcObject || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth) return;
+    if (!this.snapshot.call?.video || !video.srcObject || video.paused || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth) return;
     this.el["video-wait"].hidden = true;
     this.stopVideoCheck();
   }
@@ -552,7 +612,10 @@ class SimsonCallCard extends HTMLElement {
       if (this.videoCheck !== check) return;
       const message = videoStatus[state] ?? waitingForVideo;
       if (this.el["video-wait"].textContent !== message) this.el["video-wait"].textContent = message;
-      if (state === "decoded") this.el.play.hidden = false;
+      if (state === "decoded" || this.el.remote.srcObject && this.el.remote.paused && state !== "unnegotiated") {
+        this.blockedPlayers.add(this.el.remote);
+        this.el.play.hidden = false;
+      }
       check.timer = setTimeout(sample, 4_000);
     };
     check.timer = setTimeout(sample, 8_000);
@@ -563,6 +626,7 @@ class SimsonCallCard extends HTMLElement {
     if (snapshot.remembered !== this.snapshot.remembered) this.el.remember.checked = Boolean(snapshot.remembered);
     this.snapshot = snapshot;
     this.viewAccess = access;
+    if (snapshot.connection === "ready") this.lines?.remember(this.config?.extension);
     this.renderLineChoice();
     const { call, connection, message, local, remote } = snapshot;
     const view = this.constructor.view;
@@ -577,14 +641,14 @@ class SimsonCallCard extends HTMLElement {
       this.notificationLink && !this.pickupID && primary && !call && connection === "offline" ? "Connect your extension to check for a call." : "";
     this.el.notice.hidden = !primary || !(message || notification);
     this.el.notice.textContent = primary ? message || notification : "";
-    this.el.login.hidden = !primary || connection !== "offline";
+    this.el.login.hidden = !primary || !!call || connection !== "offline" && !this.editingLine;
     this.el["remember-choice"].hidden = !this.scope;
     this.el["remember-hint"].hidden = !this.scope;
     this.el.login.querySelector("button[type=submit]").disabled = !secure;
-    this.el["registration-hint"].textContent = secure ?
-      `Dial ${this.config?.extension} from another Simson phone to reach this screen while it is connected.` :
-      "Open Home Assistant over HTTPS to use this screen’s microphone and camera.";
-    this.el.dial.hidden = !ready || !!call || !["combined", "dialer"].includes(view);
+    this.el["registration-hint"].textContent = !secure ? "Open Home Assistant over HTTPS to use this screen’s microphone and camera." :
+      this.lines?.allowed.length > 1 ? "Use a different extension on each device." :
+      `Dial ${this.config?.extension} from another Simson phone to reach this screen while it is connected.`;
+    this.el.dial.hidden = !ready || this.editingLine || !!call || !["combined", "dialer"].includes(view);
     const showPeople = Boolean(ready && !call && this.config?.siteId && ["combined", "people"].includes(view));
     const openingPeople = showPeople && this.el.people.hidden;
     this.el.people.hidden = !showPeople;
@@ -624,25 +688,28 @@ class SimsonCallCard extends HTMLElement {
     this.el.local.hidden = !visibleLocal;
     if (this.el.local.srcObject !== (visibleLocal ? local : null)) this.el.local.srcObject = visibleLocal ? local : null;
     const playback = media && call && !incoming ? remote : null;
-    const audio = playback?.getAudioTracks().length ? playback : null;
-    const video = call?.video && playback?.getVideoTracks().length ? playback : null;
+    const videoTracks = (call?.video && playback?.getVideoTracks()) || [];
     const audioPlayer = this.el["remote-audio"];
-    const audioChanged = audioPlayer.srcObject !== audio;
-    const videoChanged = this.el.remote.srcObject !== video;
+    // Keep the muted inline player independent of audio playback permission.
+    this.el.media.hidden = !media || !call?.video || incoming;
+    const audioChanged = this.setPlayerTracks(audioPlayer, playback?.getAudioTracks() ?? []);
+    const videoChanged = this.setPlayerTracks(this.el.remote, videoTracks);
     if (videoChanged) {
-      this.el.remote.srcObject = video;
-      this.blockedPlayers.delete(this.el.remote);
       this.el["video-wait"].textContent = waitingForVideo;
       this.stopVideoCheck();
+      this.videoTrackEvents?.abort();
+      this.videoTrackEvents = videoTracks.length ? new AbortController() : undefined;
+      for (const track of videoTracks) {
+        track.addEventListener("unmute", () => this.playMedia([this.el.remote]), { signal: this.videoTrackEvents.signal });
+      }
     }
-    if (audioChanged) {
-      audioPlayer.srcObject = audio;
-      this.blockedPlayers.delete(audioPlayer);
-    }
-    this.el.media.hidden = !media || !call?.video || incoming;
     if (audioChanged || videoChanged || active && previous !== "active") {
       this.el.play.hidden = this.blockedPlayers.size === 0;
-      this.playMedia();
+      const activated = active && previous !== "active";
+      this.playMedia([
+        ...(audioChanged || activated ? [audioPlayer] : []),
+        ...(videoChanged || activated ? [this.el.remote] : []),
+      ]);
     }
     this.el["video-wait"].hidden = this.el.media.hidden;
     this.showFrame();
