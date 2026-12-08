@@ -107,6 +107,7 @@ class Manager {
       this._dashboardPhoneKey = key;
       this._dashboardPhoneUser = user;
       if (site) {
+        if (window.isSecureContext && (pickup || selected)) void window.simson.warmBrowserPhone().catch(() => {});
         const card = document.createElement("simson-browser-phone-card");
         Object.assign(card.style, {
           position: "fixed", insetInlineEnd: "max(12px, env(safe-area-inset-right))",

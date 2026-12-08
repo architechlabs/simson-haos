@@ -61,6 +61,10 @@ const browserBundle = new URL("./browser-sip/simson-call-card.js", import.meta.u
 const release = new URL(import.meta.url).searchParams.get("v");
 if (release) browserBundle.searchParams.set("v", release);
 
+export async function warmBrowserPhone() {
+  (await import(browserBundle.href)).preparePhone?.();
+}
+
 export async function browserCallAction(action, options) {
   const bundle = await import(browserBundle.href);
   const invoke = customElements.get("simson-v2-call-card")?.browserCallAction ?? bundle.browserCallAction;

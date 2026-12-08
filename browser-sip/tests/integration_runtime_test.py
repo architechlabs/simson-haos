@@ -16,6 +16,7 @@ sys.modules[PACKAGE] = package
 protocol = importlib.import_module(f"{PACKAGE}.protocol")
 journal = importlib.import_module(f"{PACKAGE}.journal")
 people = importlib.import_module(f"{PACKAGE}.people")
+companion_devices = importlib.import_module(f"{PACKAGE}.companion").companion_devices
 
 SITE = "11111111-1111-4111-8111-111111111111"
 TENANT = "99999999-9999-4999-8999-999999999999"
@@ -34,6 +35,25 @@ def event(**overrides):
 
 
 class ProtocolTest(unittest.TestCase):
+    def test_ipados_uses_its_owned_companion_push_service(self):
+        utility = ModuleType("homeassistant.components.mobile_app.util")
+        utility.supports_push = lambda _hass, target: target != "push-disabled"
+        utility.get_notify_service = lambda _hass, target: f"mobile_app_{target}"
+        entries = {}
+        for device, os, owner in (
+            ("ipad", "iPadOS", USER), ("iphone", "iOS", USER), ("android", "Android", OTHER),
+            ("unsupported", "Windows", USER), ("push-disabled", "iPadOS", USER),
+        ):
+            entries[device] = SimpleNamespace(disabled_by=None, data={
+                "os_name": os, "user_id": owner, "device_id": device, "device_name": device,
+            })
+        hass = SimpleNamespace(data={"mobile_app": {"config_entries": entries}},
+                               services=SimpleNamespace(has_service=lambda *_: True))
+        with patch.dict(sys.modules, {utility.__name__: utility}):
+            target = companion_devices(hass)
+        self.assertEqual(set(target[USER]), {"ipad", "iphone"})
+        self.assertEqual(set(target[OTHER]), {"android"})
+
     def test_people_requires_ownership_and_live_site_assignments(self):
         caller = SimpleNamespace(extension="100", enabled=True, gateway=False, video=True)
         recipient = SimpleNamespace(extension="101", enabled=True, gateway=False, video=True)

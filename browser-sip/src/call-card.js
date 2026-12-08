@@ -774,6 +774,8 @@ class SimsonCallCard extends HTMLElement {
   }
 }
 
+export { preparePhone } from "./session.js";
+
 export function browserCallAction(action, options = {}, userId) {
   const { site_id, extension, destination, video = false, camera, mode = "auto", prefix, tone } = options;
   const group = browserLine(site_id, extension, userId);

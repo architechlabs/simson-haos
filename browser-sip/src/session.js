@@ -1,4 +1,4 @@
-import { forgetCredential, hasCredential, loadCredential, saveCredential } from "./browser-credential.js";
+import { forgetCredential, loadCredential, saveCredential } from "./browser-credential.js";
 
 const sessions = new Map();
 const cameraPreference = (scope) => `simson.camera:${scope}`;
@@ -134,13 +134,13 @@ class SessionGroup {
     if (!this.scope || this.restoreAttempted || this.restorePending) return;
     this.restorePending = true;
     try {
-      const saved = await hasCredential(this.scope);
+      const saved = await loadCredential(this.scope);
       if (!this.listeners.size || this.stopping || this.phone || this.connectAttempt) return;
       this.restoreAttempted = true;
       if (!saved) return;
       this.remembered = true;
       preparePhone();
-      await this.start(() => loadCredential(this.scope), { restored: true });
+      await this.start((waited) => waited ? loadCredential(this.scope) : saved, { restored: true });
     } catch {
       this.restoreAttempted = true;
       this.report("The saved SIP login couldn’t be opened. Enter your current SIP password to reconnect.");
@@ -163,10 +163,11 @@ class SessionGroup {
     const attempt = { controller: new AbortController() };
     this.connectAttempt = attempt;
     this.publish({ ...idleSnapshot, connection: "connecting" });
+    let waited = false;
     const run = async () => {
       if (this.connectAttempt !== attempt) return;
       try {
-        const credential = await getCredential();
+        const credential = await getCredential(waited);
         if (this.connectAttempt !== attempt) return;
         if (!credential) {
           this.remembered = false;
@@ -198,6 +199,7 @@ class SessionGroup {
     try {
       await navigator.locks.request(name, { ifAvailable: true }, async (lock) => {
         if (lock) return hold();
+        waited = true;
         if (this.connectAttempt === attempt) this.publish({ ...idleSnapshot, connection: "waiting" });
       });
       if (this.connectAttempt === attempt) await navigator.locks.request(name, { signal: attempt.controller.signal }, hold);

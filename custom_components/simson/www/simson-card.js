@@ -7,7 +7,7 @@
 //  3. starts the call runtime and loads dashboard controls only when needed.
 // Everything heavy lives in simson-card-core.js (cards) and simson-runtime.js
 // (global call layer). Keep this file small and dependency free.
-const VERSION = "0.1.25";
+const VERSION = "0.1.26";
 
 function brandImage(variant = "mark") {
   const image = document.createElement("img");
@@ -72,6 +72,7 @@ if (!window.simson) {
     },
     get calls() { return manager ? manager.liveCalls : []; },
     get settings() { return manager ? manager.settings : null; },
+    warmBrowserPhone() { return loadCore().then(core => core.warmBrowserPhone()); },
     browser(action, options) {
       return loadCore().then(core => core.browserCallAction(action, options));
     },

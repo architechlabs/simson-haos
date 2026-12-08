@@ -4,6 +4,7 @@ import re
 from .protocol import HA_ID
 
 DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+MOBILE_OS = {"android", "ios", "ipados"}
 
 
 def companion_devices(hass):
@@ -21,7 +22,7 @@ def companion_devices(hass):
             not isinstance(user, str) or not HA_ID.fullmatch(user)
             or not isinstance(device, str) or not DEVICE_ID.fullmatch(device)
             or entry.disabled_by
-            or str(data.get("os_name", "")).lower() not in ("ios", "android")
+            or str(data.get("os_name", "")).casefold() not in MOBILE_OS
         ):
             continue
         try:

@@ -50,10 +50,6 @@ export async function loadCredential(scope) {
   }
 }
 
-export function hasCredential(scope) {
-  return withStore("readonly", (store) => store.getKey(scope));
-}
-
 export function forgetCredential(scope) {
   return withStore("readwrite", (store) => store.delete(scope));
 }
