@@ -81,6 +81,8 @@ class Manager {
     this._views = new Set();
     const resume = () => { if (document.visibilityState !== "hidden") this._start(); };
     window.addEventListener("online", resume);
+    window.addEventListener("location-changed", resume);
+    window.addEventListener("popstate", resume);
     document.addEventListener("visibilitychange", resume);
     this._start();
   }
@@ -88,6 +90,36 @@ class Manager {
   // ---- connection to Home Assistant --------------------------------------
 
   _hass() { return document.querySelector("home-assistant")?.hass || null; }
+  refreshDashboardPhone() {
+    const hass = this._hass();
+    const user = hass?.user?.id;
+    const params = new URLSearchParams(location.search);
+    const pickup = /^[a-f0-9-]{36}$/.test(params.get("simson_call") || "") ? params.get("simson_site") : null;
+    let selected;
+    try { if (user) selected = localStorage.getItem(`simson.phone.dashboard:${user}`); } catch { /* Storage is optional. */ }
+    const site = user && (pickup || selected) && Object.values(hass.states || {}).find(({ attributes }) =>
+      attributes?.simson_voice && attributes.site_id === (pickup || selected));
+    const key = site ? JSON.stringify([user, site.attributes.config_entry_id, pickup, params.get("simson_call")]) : null;
+    if (key !== this._dashboardPhoneKey) {
+      if (user !== this._dashboardPhoneUser) this._dashboardPhone?.releasePhone();
+      this._dashboardPhone?.remove();
+      this._dashboardPhone = null;
+      this._dashboardPhoneKey = key;
+      this._dashboardPhoneUser = user;
+      if (site) {
+        const card = document.createElement("simson-browser-phone-card");
+        Object.assign(card.style, {
+          position: "fixed", insetInlineEnd: "max(12px, env(safe-area-inset-right))",
+          bottom: "max(12px, env(safe-area-inset-bottom))", width: "min(420px, calc(100vw - 24px))",
+          maxHeight: "calc(100dvh - 24px)", overflow: "auto", zIndex: "20",
+        });
+        card.setConfig({ view: "popup", config_entry_id: site.attributes.config_entry_id, incoming_only: Boolean(pickup && selected !== pickup) });
+        this._dashboardPhone = card;
+        document.body.append(card);
+      }
+    }
+    if (this._dashboardPhone) this._dashboardPhone.hass = hass;
+  }
 
   _start() {
     clearTimeout(this._attachTimer);
@@ -105,6 +137,7 @@ class Manager {
       this._releaseMedia();
       this._render();
     }
+    this.refreshDashboardPhone();
     if (this._connection === hass.connection) return;
     for (const unsubscribe of this._unsubs.splice(0)) void Promise.resolve(unsubscribe()).catch(() => {});
     this._connection = hass.connection;
@@ -132,13 +165,14 @@ class Manager {
 
   _isOurs(entityId) {
     const state = entityId ? this._hass()?.states?.[entityId] : null;
-    return !!state && (state.attributes?.simson_calls || state.attributes?.simson_extension);
+    return !!state && (state.attributes?.simson_calls || state.attributes?.simson_extension || state.attributes?.simson_voice);
   }
 
   _refresh() {
     const hass = this._hass();
     if (!hass) return;
     if ((hass.user?.id ?? null) !== this._user) { this._start(); return; }
+    this.refreshDashboardPhone();
     // Workspace sensors are for monitoring. The relay UI may control only calls
     // initiated here. Native SIP calls are rendered by their own phone session.
     const live = this.startedHere.size ? Object.values(hass.states || {})

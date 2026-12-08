@@ -57,6 +57,15 @@ const el = (tag, attrs = {}, ...children) => {
 const inventories = new WeakMap();
 const extensionPattern = /^[1-9][0-9]{1,7}$/;
 const linePreferenceEvent = "simson-browser-line-changed";
+const browserBundle = new URL("./browser-sip/simson-call-card.js", import.meta.url);
+const release = new URL(import.meta.url).searchParams.get("v");
+if (release) browserBundle.searchParams.set("v", release);
+
+export async function browserCallAction(action, options) {
+  const bundle = await import(browserBundle.href);
+  const invoke = customElements.get("simson-v2-call-card")?.browserCallAction ?? bundle.browserCallAction;
+  return invoke(action, options, document.querySelector("home-assistant")?.hass?.user?.id);
+}
 
 function savedBrowserLine(key) {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -170,6 +179,7 @@ class SimsonCardImpl extends HTMLElement {
   }
 
   _hasPhoneControls() { return ["combined", "dialer", "phones"].includes(this._view); }
+  releasePhone() { this._browserCard?.releaseLine(); }
   _usesBrowser() {
     if (this._view === "live") {
       const locations = inventory(this._hass?.states).locations;
@@ -177,7 +187,7 @@ class SimsonCardImpl extends HTMLElement {
         site.sip_wss_port && site.browser_endpoint_ready &&
         (!this._config.config_entry_id || site.config_entry_id === this._config.config_entry_id)));
     }
-    return ["browser", "controls", "video"].includes(this._view) || ["combined", "dialer"].includes(this._view) &&
+    return ["browser", "controls", "video", "popup"].includes(this._view) || ["combined", "dialer"].includes(this._view) &&
       (this._config.browser || this._config.mode !== "relay");
   }
 
@@ -300,6 +310,10 @@ class SimsonCardImpl extends HTMLElement {
       if (site.browser_endpoint_ready && extensionPattern.test(screenLine)) available.add(screenLine);
       const assigned = lookup?.extensions?.filter(number => available.has(number));
       const incoming = assigned?.includes(lookup.incomingExtension) ? lookup.incomingExtension : null;
+      if (this._config.incoming_only && !incoming) {
+        this._browserSetup("");
+        return;
+      }
       const allowed = incoming ? [incoming] : admin ? [...available] : assigned;
       const preference = user?.id && `simson.extension:${JSON.stringify([site.site_id || site.config_entry_id, user.id])}`;
       this._linePreference = preference;
@@ -410,6 +424,12 @@ class SimsonCardImpl extends HTMLElement {
   }
 
   _browserSetup(message, { selector, extension, href, needsSettings = false, networkSettings = false, retry } = {}) {
+    if (this._view === "popup") {
+      this._browserCard?.remove();
+      this._browserCard = null;
+      this._browserKey = null;
+      return;
+    }
     const admin = needsSettings && this._hass.user?.is_admin;
     const options = selector ? [...selector.options].map(option => [option.value, option.textContent]) : null;
     const key = JSON.stringify([message, extension, href, admin, networkSettings, options, !!retry]);
@@ -432,17 +452,18 @@ class SimsonCardImpl extends HTMLElement {
   }
 
   async _loadBrowserPhone(config, key, directory) {
-    const path = new URL("./browser-sip/simson-call-card.js", import.meta.url);
-    const version = new URL(import.meta.url).searchParams.get("v");
-    if (version) path.searchParams.set("v", version);
+    const path = new URL(browserBundle);
     if (this._browserFailures) path.searchParams.set("retry", Date.now());
     this._browserLoading = true;
-    this.shadowRoot.replaceChildren(el("style", {}, STYLE), el("p", { class: "empty", role: "status" }, "Opening browser phone…"));
+    if (this._view !== "popup") {
+      this.shadowRoot.replaceChildren(el("style", {}, STYLE), el("p", { class: "empty", role: "status" }, "Opening browser phone…"));
+    }
     try {
-      if (!customElements.get("simson-v2-call-card")) await import(path.href);
+      if (!customElements.get("simson-v2-call-card") || this._view === "popup") await import(path.href);
       if (key !== this._browserKey || !this.isConnected) return;
       const view = this._view === "live" ? "controls" : this._view;
-      const variant = ["dialer", "controls", "video"].includes(view) ? `simson-v2-${view}-card` : "simson-v2-call-card";
+      const variant = view === "popup" ? "simson-v2-call-popup" :
+        ["dialer", "controls", "video"].includes(view) ? `simson-v2-${view}-card` : "simson-v2-call-card";
       const tag = customElements.get(variant) ? variant : "simson-v2-call-card";
       const card = document.createElement(tag);
       card.setConfig({ ...config, type: `custom:${tag}` });
@@ -455,6 +476,7 @@ class SimsonCardImpl extends HTMLElement {
       if (key !== this._browserKey) return;
       this._browserFailed = true;
       this._browserFailures = (this._browserFailures || 0) + 1;
+      if (this._view === "popup") return;
       const message = customElements.get("simson-v2-call-card") ? error.message :
         "The browser phone did not load. Retry to download its files.";
       this.shadowRoot.replaceChildren(el("style", {}, STYLE),

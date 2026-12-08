@@ -11,6 +11,34 @@ from playwright.sync_api import expect, sync_playwright
 from browser_native import BUNDLE, Handler
 
 
+def test_popup_stays_hidden_until_a_call_needs_controls():
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(BUNDLE))) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch()
+                page = browser.new_page()
+                page.goto(f"http://127.0.0.1:{server.server_port}")
+                page.evaluate("""async () => {
+                    await customElements.whenDefined('simson-v2-call-popup');
+                    const popup = document.createElement('simson-v2-call-popup');
+                    popup.setConfig({realm: 'voice.fixture.invalid', websocket: 'wss://voice.fixture.invalid:17443',
+                        extension: '1040'});
+                    document.querySelector('main').append(popup);
+                }""")
+                expect(page.locator("simson-v2-call-popup")).to_be_hidden()
+                page.locator("simson-v2-call-popup").evaluate("""card => card.render({
+                    connection: "ready", call: {phase: "incoming", peer: "1042", callerName: "Reception"},
+                })""")
+                expect(page.get_by_text("Reception", exact=True)).to_be_visible()
+                expect(page.get_by_role("button", name="Answer", exact=True)).to_be_visible()
+                page.locator("simson-v2-call-popup").evaluate("""card => card.render({connection: "ready", call: null})""")
+                expect(page.locator("simson-v2-call-popup")).to_be_hidden()
+                browser.close()
+        finally:
+            server.shutdown()
+
+
 @pytest.mark.parametrize("managed_line", [False, True])
 def test_phone_recovers_when_its_first_websocket_cannot_register(managed_line):
     with ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(BUNDLE))) as server:

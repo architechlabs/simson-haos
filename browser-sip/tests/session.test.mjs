@@ -141,3 +141,17 @@ test("navigation keeps an opted-in SIP session scoped to its location", async ()
   await new Promise((resolve) => setTimeout(resolve, 400));
   assert.equal(closed, 1);
 });
+
+test("the dashboard popup takes over call controls and playback after navigation", (t) => {
+  const layout = new Map();
+  const joins = ["popup", "combined", "video"].map(view =>
+    joinSession({ ...line, extension: "207" }, view, (_state, access) => layout.set(view, access)));
+  t.after(() => joins.forEach(join => join.leave()));
+  assert.equal(layout.get("popup").primary, false);
+  assert.equal(layout.get("combined").primary, true);
+  assert.equal(layout.get("video").media, true);
+  joins[2].leave();
+  joins[1].leave();
+  assert.equal(layout.get("popup").primary, true);
+  assert.equal(layout.get("popup").media, true);
+});

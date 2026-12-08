@@ -82,6 +82,10 @@ class Site:
 
     def expire(self):
         self.expiry_timer = None
+        now = monotonic()
+        for event, expiry in self.calls.values():
+            if expiry <= now and event["state"] == "ringing" and event["call_id"] in self.deliveries:
+                self.queue_delivery({**event, "state": "missed"})
         async_dispatcher_send(self.hass, self.signal)
         self.schedule_expiry()
 
@@ -129,16 +133,18 @@ class Site:
         for event in self.live_calls():
             if event["state"] == "ringing" and event["call_id"] in pending:
                 self.emit_call(event, True)
-                self.queue_delivery(event)
+                self.queue_delivery(event, settling_replay=True)
 
-    def queue_delivery(self, event):
+    def queue_delivery(self, event, *, settling_replay=False):
         if len(self.notification_tasks) < MAX_CALLS:
-            task = self.entry.async_create_background_task(self.hass, self.deliver(event), "Simson call notification")
+            task = self.entry.async_create_background_task(
+                self.hass, self.deliver(event, settling_replay=settling_replay), "Simson call notification",
+            )
             self.notification_tasks.add(task)
             task.add_done_callback(self.notification_tasks.discard)
 
-    async def deliver(self, event):
-        if event["state"] == "ringing":
+    async def deliver(self, event, *, settling_replay=False):
+        if settling_replay:
             # Allow replayed terminal updates to settle before notifying.
             await sleep(.5)
         call_id = event["call_id"]
@@ -194,16 +200,18 @@ class Site:
         configured_devices = route["devices"]
         selected = tuple(device for device in configured_devices if device in devices) if configured_devices else tuple(devices)[:16]
         if not selected:
+            self.report_notification(event, "no_companion_device")
             return
         self.deliveries[call_id] = (route["user_id"], selected)
         query = urlencode({"simson_site": self.site_id, "simson_extension": event["extension"], "simson_call": call_id})
         path = f'{route["dashboard_path"]}?{query}'
         await self.notify_devices([devices[device][1] for device in selected], {
-            "title": "Incoming Simson call", "message": event["caller"],
+            "title": event["caller"], "message": f'Incoming call · Extension {event["extension"]}',
             "data": {
-                "tag": tag, "url": path, "clickAction": path, "ttl": 0, "priority": "high",
+                "tag": tag, "url": path, "clickAction": path, "ttl": 20, "priority": "high",
                 "persistent": True, "sticky": True,
-                "push": {"interruption-level": "time-sensitive"},
-                "actions": [{"action": "URI", "title": "Open to answer or decline", "uri": path}],
+                "channel": "Simson incoming calls", "importance": "high", "visibility": "private",
+                "push": {"interruption-level": "time-sensitive", "sound": "default"},
+                "actions": [{"action": "URI", "title": "Open call", "uri": path}],
             },
         }, event, "requested")

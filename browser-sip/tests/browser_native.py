@@ -211,6 +211,7 @@ def main():
     parser.add_argument("--fixture-cert-pin", required=True)
     parser.add_argument("--native-doorphone", action="store_true")
     parser.add_argument("--registration-only", action="store_true")
+    parser.add_argument("--expect-advertised-candidate")
     parser.add_argument("--carrier-signal", type=Path)
     args = parser.parse_args()
     address = ipaddress.IPv4Address(args.fixture_address)
@@ -276,6 +277,11 @@ def main():
             expect_media(second, video=False)
             first.get_by_role("button", name="Mute", exact=True).click()
             expect(first.get_by_role("button", name="Unmute")).to_have_attribute("aria-pressed", "true")
+            first.get_by_role("button", name="Mute speaker", exact=True).click()
+            expect(first.get_by_role("button", name="Unmute speaker", exact=True)).to_have_attribute("aria-pressed", "true")
+            assert first.locator("simson-v2-video-card #remote-audio").evaluate("(player) => player.muted")
+            first.get_by_role("button", name="Unmute speaker", exact=True).click()
+            assert not first.locator("simson-v2-video-card #remote-audio").evaluate("(player) => player.muted")
             first.get_by_role("button", name="End call").click()
             expect(second.locator("#dial")).to_be_visible()
             expect(dialer.locator("#dial")).to_be_visible()
@@ -304,6 +310,19 @@ def main():
             first.get_by_role("button", name="Answer with camera", exact=True).click()
             expect_media(first, video=True, local_camera=True)
             expect_media(second, video=True, local_camera=True)
+            if args.expect_advertised_candidate:
+                first.wait_for_function(r"""address => {
+                    const card = document.querySelector('simson-v2-controls-card');
+                    const sdp = card.phone.call.session.sessionDescriptionHandler.peerConnection.remoteDescription.sdp;
+                    const sections = sdp.split(/(?=^m=)/m);
+                    return ['audio', 'video'].every(type => sections.find(section => section.startsWith('m=' + type + ' '))
+                        ?.split(/\r?\n/).some(line => line.startsWith('a=candidate:') && line.split(' ')[4] === address));
+                }""", arg=args.expect_advertised_candidate)
+            first.get_by_role("button", name="Turn camera off", exact=True).click()
+            expect(first.get_by_role("button", name="Turn camera on", exact=True)).to_be_enabled()
+            expect_media(first, video=True)
+            first.get_by_role("button", name="Turn camera on", exact=True).click()
+            expect_media(first, video=True, local_camera=True)
             first.get_by_role("button", name="End call").click()
             expect(second.locator("#dial")).to_be_visible()
             assert len(first_sockets) == 1

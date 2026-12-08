@@ -39,17 +39,20 @@ The card is added automatically. In a dashboard choose **Add card → Simson pho
 
 The managed phone uses Cloudflare STUN on UDP port 3478 to discover a public address for browser media. Call signaling and audio go directly to the Simson voice service. A restricted network may require the optional TURN relay.
 
-The card renews its registration and reconnects after network interruptions, including when the dashboard returns to the foreground. Only one tab in the same browser profile can hold the line at a time where Web Locks are available. Keep a calling screen open for incoming calls. Some browsers suspend background tabs or require **Enable ringing sound** after the dashboard reopens.
+The card renews its registration and reconnects after network interruptions. Once connected, the phone stays available across Home Assistant dashboards in that tab and shows incoming calls in a popup when the call controls are off screen. Only one tab in the same browser profile can hold the line at a time where Web Locks are available. Select **Use this tab** to move an idle line. Some browsers require **Enable ringing sound** after the dashboard reopens.
 
 ### Call people and receive mobile alerts
 
 Link the same location in the [Simson V2 companion integration](browser-sip/INSTALL.md). Assign each person an enabled SIP extension and their own registered Companion device in the location’s Home Assistant notification settings. Use a dashboard path with that person’s assigned line. The caller needs their own assigned line to open **People**. Each contact shows the extension, an audio action, and a video action when both endpoint profiles support H.264.
 
-For mobile alerts on an unregistered browser line, enable browser pickup for that endpoint on the Simson voice runtime. A call notification opens the dashboard, where the recipient can accept or decline the actual SIP invitation. The companion also exposes a native **Call [person]** button for users with one mapped extension and `simson_v2.call_user` for scripts, including an explicit destination extension when a person has multiple lines. Buttons ring via the configured calling phone. People in the browser card dial directly from that card.
+For mobile alerts while the browser or app is closed, enable browser pickup for that endpoint on the Simson voice runtime. Simson keeps the incoming call ringing while the Companion notification opens the call controls. The device must permit Home Assistant notifications. Android has a dedicated incoming-call channel with a persistent alert while the call is ringing. iOS uses a Time Sensitive Companion alert with sound.
+
+The companion exposes a **Call [person]** button for users with one mapped extension and `simson_v2.call_user` for scripts, including an explicit destination extension when a person has multiple lines. Buttons ring via the configured calling phone. People in the browser card dial directly from that card.
 
 For transfers on calls started from the card, enter the location’s configured **Transfer shortcode** in Simson’s integration options. The request uses the current SIP call’s keypad signaling. Simson’s configured phone-group policy determines which source and destination extensions may transfer. A card can also use `browser.transfer_code` in its manual profile.
 
 **Video call** can receive H.264 directly from a SIP video door station with the local camera off. RTSP is only needed if you separately want to embed an RTSP-derived camera entity. A secure browser session, compatible H.264 offer, and usable media path are required.
+The card remembers **Share my camera on video calls** for the signed-in user, browser, and line. During a call, the microphone mute and speaker mute controls operate independently. The camera can be turned off or on when the call negotiated video.
 
 The dialer, phone controls, and call video cards share the same browser extension in one tab. Use `custom:simson-dialer-card`, `custom:simson-phone-controls-card`, and `custom:simson-video-card` to lay them out independently. With several linked locations, select a location or set the same `config_entry_id` on the cards that should share a session. Saved `custom:simson-relay-card` entries now open the browser phone too. Set `mode: relay` on a card to keep the physical-phone relay.
 
@@ -89,7 +92,7 @@ That action rings the source handset and connects it to the destination.
 Per-extension registration sensors expose the device and node IDs, supported codecs, video capability and last observation time.
 Location sensors also expose registered extension count, outbound route count, and workspace call totals and duration.
 Custom frontend cards can subscribe to the `simson:browser_call` window event.
-It provides the extension, site ID, connection state, call phase, video and mute state.
+It provides the extension, site ID, connection state, call phase, peer, caller label, camera, microphone mute, and speaker mute.
 Provision, enable, and reset extensions from the Simson portal.
 
 ## Permissions
@@ -106,7 +109,18 @@ The connection shows these scopes on the consent screen:
 
 Home Assistant acts as you: it can never do more than your Simson role allows.
 
-## Build your own: handset relay controls
+## Build your own call controls
+
+For a custom card running in the signed-in user’s dashboard, call from the connected browser line. If several lines are connected, include `site_id` and `extension` to select one.
+
+```js
+const state = await window.simson.browser("state");
+await window.simson.browser("dial", { destination: "102", video: true });
+await window.simson.browser("dial", { destination: "9876543210", mode: "outside", prefix: "*833" });
+window.addEventListener("simson:browser_call", ({ detail }) => renderMyCard(detail));
+```
+
+Call controls expose `answer`, `decline`, `hangup`, `mute`, `speaker`, `camera`, and `dtmf` with a `tone` such as `"5"`. Use `answer` with `{ camera: true }` to answer and share video. Use the Home Assistant service actions below for automations that run without an open dashboard.
 
 A small runtime loaded on Home Assistant pages lets scripts and custom dashboards start handset relay calls and observe the calls started by that page. The browser phone has a separate SIP session and reports its state through the `simson:browser_call` event.
 

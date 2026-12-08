@@ -1,6 +1,6 @@
 :host { display: block; color: var(--primary-text-color, #1c1e21); font-family: var(--paper-font-body1_-_font-family, system-ui, sans-serif); }
 * { box-sizing: border-box; }
-[hidden] { display: none !important; }
+:host([hidden]), [hidden] { display: none !important; }
 ha-card { display: block; overflow: clip; background: var(--card-background-color, #fff); }
 header, section { padding: 16px; }
 header { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; border-bottom: 1px solid var(--divider-color, #e4e8ea); }

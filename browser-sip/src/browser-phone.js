@@ -125,10 +125,13 @@ export class BrowserPhone {
     this.retry = 0;
     this.closed = false;
     this.resumeNetwork = () => {
-      if (this.closed || this.reconnectRunning || navigator.onLine === false) return;
+      if (this.closed || this.reconnectRunning) return;
       if (this.connection === "reconnecting" && Date.now() >= (this.retryNotBefore ?? 0)) {
         clearTimeout(this.timer);
         this.timer = undefined;
+        this.reconnect(true);
+      } else if (this.connection === "ready" && !this.ua?.isConnected()) {
+        this.transportFailed = true;
         this.reconnect(true);
       } else if (this.connection === "ready" && Date.now() - Math.max(this.lastAccepted ?? 0, this.lastProbe ?? 0) >= foregroundRefreshAge) {
         this.lastProbe = Date.now();
@@ -142,10 +145,13 @@ export class BrowserPhone {
     Object.assign(this, values);
     const call = this.call;
     const handler = call?.session.sessionDescriptionHandler;
+    const camera = handler?.localMediaStream?.getVideoTracks().some(track => track.enabled && track.readyState === "live");
     this.publish({
       connection: this.connection,
       message: this.message ?? "",
-      call: call ? { phase: call.phase, peer: call.peer, video: call.video, muted: call.muted, outgoing: call.outgoing } : null,
+      call: call ? { phase: call.phase, peer: call.peer, callerName: call.callerName, video: call.video, muted: call.muted,
+        speakerMuted: Boolean(call.speakerMuted), camera: Boolean(camera), cameraChanging: Boolean(call.cameraChanging),
+        mediaConnection: handler?.peerConnection?.connectionState, outgoing: call.outgoing } : null,
       local: handler?.localMediaStream,
       remote: handler?.remoteMediaStream,
     });
@@ -248,7 +254,7 @@ export class BrowserPhone {
   }
 
   async register() {
-    if (this.closed || this.registerPending || this.registerer.waiting) return;
+    if (this.closed || this.registerPending || !this.registerer || this.registerer.waiting) return;
     this.registerPending = true;
     try {
       await this.registerer.register();
@@ -339,16 +345,24 @@ export class BrowserPhone {
     }, Math.max((this.retryNotBefore ?? 0) - Date.now(), immediate ? 0 : retryDelays[attempt] * (1 + Math.random() * .2)));
   }
 
-  bind(session, phase, peer, video, options) {
-    const call = { session, phase, peer, video, muted: false, outgoing: phase === "dialing" };
+  bind(session, phase, peer, video, options, callerName = "") {
+    const call = { session, phase, peer, callerName, video, muted: false, outgoing: phase === "dialing" };
     this.call = call;
     session.sessionDescriptionHandlerOptionsReInvite = options;
     session.delegate = { onSessionDescriptionHandler: (handler) => {
-      handler.remoteMediaStream.addEventListener("addtrack", () => { if (this.call === call) this.update({}); });
+      handler.remoteMediaStream.addEventListener("addtrack", ({ track }) => {
+        const refresh = () => { if (this.call === call) this.update({}); };
+        track.addEventListener("unmute", refresh);
+        track.addEventListener("mute", refresh);
+        refresh();
+      });
       handler.localMediaStream.addEventListener("addtrack", () => { if (this.call === call) this.update({}); });
       handler.peerConnection.addEventListener("connectionstatechange", () => {
-        if (this.call === call && handler.peerConnection?.connectionState === "failed") {
+        if (this.call !== call) return;
+        if (handler.peerConnection?.connectionState === "failed") {
           void this.end("The media connection failed. Check network or relay access.");
+        } else {
+          this.update({});
         }
       });
       this.update({});
@@ -373,7 +387,7 @@ export class BrowserPhone {
     }
     const peer = invitation.remoteIdentity.uri.user ?? "";
     const video = supportsVideo(invitation.body) && browserHasH264();
-    this.bind(invitation, "incoming", peer, video, mediaOptions(video, false));
+    this.bind(invitation, "incoming", peer, video, mediaOptions(video, false), invitation.remoteIdentity.displayName);
   }
 
   async dial(number, video, camera) {
@@ -388,7 +402,7 @@ export class BrowserPhone {
     try {
       await session.invite({ requestDelegate: {
         onProgress: ({ message }) => {
-          if (this.call === call && message.statusCode === 180) {
+          if (this.call === call && call.phase === "dialing" && (message.statusCode === 180 || message.statusCode === 183)) {
             call.phase = "ringing";
             this.update({});
           }
@@ -446,6 +460,76 @@ export class BrowserPhone {
     call.muted = !call.muted;
     for (const track of call.session.sessionDescriptionHandler.localMediaStream.getAudioTracks()) track.enabled = !call.muted;
     this.update({});
+  }
+
+  toggleSpeaker() {
+    if (this.call?.phase !== "active") return;
+    this.call.speakerMuted = !this.call.speakerMuted;
+    this.update({});
+  }
+
+  async toggleCamera() {
+    const call = this.call;
+    if (call?.phase !== "active" || !call.video || call.cameraChanging) return;
+    const handler = call.session.sessionDescriptionHandler;
+    const video = handler?.peerConnection?.getTransceivers().find(item => item.receiver.track.kind === "video");
+    if (!video || !["sendrecv", "sendonly", "recvonly"].includes(video.currentDirection)) {
+      this.update({ message: "This call did not negotiate a usable video connection." });
+      return;
+    }
+    const previous = video.sender.track;
+    if (previous?.readyState === "live") {
+      // Mute immediately. Reuse the negotiated sender when starting a camera again.
+      previous.enabled = false;
+      previous.stop();
+      handler.localMediaStream.removeTrack(previous);
+      await video.sender.replaceTrack(null).catch(() => {});
+      if (this.call === call) this.update({});
+      return;
+    }
+    call.cameraChanging = true;
+    this.update({ message: "" });
+    let track;
+    let changedDirection = false;
+    const oldDirection = video.direction;
+    const discard = async () => {
+      if (!track) return;
+      track.stop();
+      handler.localMediaStream.removeTrack(track);
+      if (video.sender.track === track) await video.sender.replaceTrack(null).catch(() => {});
+      if (changedDirection && !video.stopped && handler.peerConnection?.signalingState !== "closed") video.direction = oldDirection;
+    };
+    try {
+      const camera = await navigator.mediaDevices.getUserMedia({ video: videoConstraints });
+      [track] = camera.getVideoTracks();
+      if (!track) throw new Error("No camera track");
+      if (this.call !== call) { await discard(); return; }
+      await video.sender.replaceTrack(track);
+      if (this.call !== call) { await discard(); return; }
+      handler.localMediaStream.addTrack(track);
+      if (video.currentDirection === "recvonly") {
+        changedDirection = true;
+        video.direction = "sendrecv";
+        let timeout;
+        const accepted = await new Promise(resolve => {
+          timeout = setTimeout(() => resolve(false), 12_000);
+          void call.session.invite({ requestDelegate: {
+            onAccept: () => resolve(["sendrecv", "sendonly"].includes(video.currentDirection)),
+            onReject: () => resolve(false), onRedirect: () => resolve(false),
+          } }).catch(() => resolve(false));
+        }).finally(() => clearTimeout(timeout));
+        if (!accepted) {
+          await discard();
+          if (this.call === call) this.update({ message: "The other device didn’t accept camera sharing." });
+        }
+      }
+    } catch {
+      await discard();
+      if (this.call === call) this.update({ message: "Couldn’t share the camera. Check camera access and try again." });
+    } finally {
+      call.cameraChanging = false;
+      if (this.call === call) this.update({});
+    }
   }
 
   dtmf(tone) {

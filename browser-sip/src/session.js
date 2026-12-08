@@ -1,6 +1,7 @@
 import { forgetCredential, hasCredential, loadCredential, saveCredential } from "./browser-credential.js";
 
 const sessions = new Map();
+const cameraPreference = (scope) => `simson.camera:${scope}`;
 export const idleSnapshot = Object.freeze({ connection: "offline", call: null, message: "" });
 let phoneModule;
 let moduleFailures = 0;
@@ -19,6 +20,15 @@ function loadPhone() {
 }
 
 export function preparePhone() { void loadPhone().catch(() => {}); }
+
+export function browserLine(siteId, extension, userId) {
+  const matches = [...sessions.values()].filter(group => group.phone &&
+    (!group.scope || JSON.parse(group.scope)[0] === userId) &&
+    (!siteId || group.config.siteId === siteId) &&
+    (!extension || group.config.extension === String(extension)));
+  if (matches.length !== 1) throw new Error("Choose one connected Simson browser line.");
+  return matches[0];
+}
 
 function lineKey(config) {
   return JSON.stringify([location.origin, config.registrationRealm ?? config.realm, config.extension]);
@@ -63,6 +73,11 @@ class SessionGroup {
     this.snapshot = idleSnapshot;
     this.shareCamera = false;
     this.keepConnected = false;
+    this.tones = new Set();
+    if (scope) {
+      try { this.shareCamera = globalThis.localStorage?.getItem(cameraPreference(scope)) === "true"; }
+      catch { /* Browser storage may be restricted. */ }
+    }
   }
 
   releaseWhenIdle() {
@@ -70,6 +85,7 @@ class SessionGroup {
     this.releaseTimer = setTimeout(() => {
       if (this.listeners.size) return;
       if (this.keepConnected && (this.phone || this.connectAttempt)) return;
+      this.tabChannel?.close();
       this.disconnect();
       this.remove();
     }, 350);
@@ -80,18 +96,23 @@ class SessionGroup {
     snapshot = { ...snapshot, remembered: Boolean(this.remembered) };
     this.snapshot = snapshot;
     if (previous.connection !== snapshot.connection || previous.call?.phase !== snapshot.call?.phase ||
-        previous.call?.muted !== snapshot.call?.muted) {
+        ["muted", "camera", "speakerMuted", "peer", "mediaConnection"].some(key => previous.call?.[key] !== snapshot.call?.[key])) {
       globalThis.window?.dispatchEvent(new CustomEvent("simson:browser_call", { detail: Object.freeze({
         extension: this.config.extension, site_id: this.config.siteId || null,
         connection: snapshot.connection, phase: snapshot.call?.phase ?? null,
         video: snapshot.call?.video === true, muted: snapshot.call?.muted === true,
+        speaker_muted: snapshot.call?.speakerMuted === true, camera: snapshot.call?.camera === true,
+        peer: snapshot.call?.peer ?? null, caller_name: snapshot.call?.callerName ?? null, media_connection: snapshot.call?.mediaConnection ?? null,
       }) }));
     }
-    this.setRinging(snapshot.call?.phase === "incoming");
+    const phase = snapshot.call?.phase;
+    this.setTone(phase === "incoming" && this.ringEnabled ? "incoming" :
+      snapshot.call?.outgoing && (phase === "dialing" || phase === "ringing") && !snapshot.remote?.getAudioTracks?.().some(track => !track.muted) ? "outgoing" : "");
     const participants = [...this.listeners];
-    const primary = participants.find(([, participant]) => participant.view === "controls") ??
-      participants.find(([, participant]) => participant.view === "combined") ?? participants[0];
-    const media = participants.find(([, participant]) => participant.view === "video") ?? primary;
+    const dashboard = participants.filter(([, participant]) => participant.view !== "popup");
+    const primary = dashboard.find(([, participant]) => participant.view === "controls") ??
+      dashboard.find(([, participant]) => participant.view === "combined") ?? dashboard[0] ?? participants[0];
+    const media = dashboard.find(([, participant]) => participant.view === "video") ?? primary;
     for (const [listener] of participants) {
       listener(snapshot, { primary: listener === primary?.[0], media: listener === media?.[0], shareCamera: this.shareCamera });
     }
@@ -102,6 +123,10 @@ class SessionGroup {
   camera(enabled) {
     if (this.shareCamera === enabled) return;
     this.shareCamera = enabled;
+    if (this.scope) {
+      try { globalThis.localStorage?.setItem(cameraPreference(this.scope), String(enabled)); }
+      catch { /* Keep the choice for this session. */ }
+    }
     this.publish();
   }
 
@@ -159,6 +184,12 @@ class SessionGroup {
     // than replace that binding with a different WebSocket contact.
     if (!this.config.keepConnected || !navigator.locks) return run();
     const name = `simson:phone:${lineKey(this.config)}`;
+    if (this.scope && !this.tabChannel && globalThis.BroadcastChannel) {
+      this.tabChannel = new BroadcastChannel(`${name}:${this.scope}`);
+      this.tabChannel.onmessage = ({ data }) => {
+        if (data === "takeover" && this.phone && !this.snapshot.call) void this.disconnect();
+      };
+    }
     const hold = async () => {
       const released = new Promise((resolve) => { attempt.release = resolve; });
       await run();
@@ -176,6 +207,10 @@ class SessionGroup {
         this.publish({ ...idleSnapshot, message: "Couldn’t open this phone. Try connecting again." });
       }
     }
+  }
+
+  takeOver() {
+    if (this.snapshot.connection === "waiting") this.tabChannel?.postMessage("takeover");
   }
 
   async openPhone(attempt, credential, { remember, restored }) {
@@ -235,7 +270,6 @@ class SessionGroup {
     this.activeAttempt = null;
     const phone = this.phone;
     this.phone = null;
-    this.shareCamera = false;
     this.releaseAudio();
     let message = "";
     try {
@@ -264,35 +298,39 @@ class SessionGroup {
   }
 
   releaseAudio() {
-    this.setRinging(false);
+    this.setTone("");
     if (this.audio) void this.audio.close().catch(() => {});
     this.audio = null;
   }
 
-  setRinging(ringing) {
-    if (!ringing) {
-      clearInterval(this.ringer);
-      this.ringer = undefined;
-      return;
-    }
-    if (this.ringer || !this.audio) return;
+  setTone(tone) {
+    if (this.tone === tone && this.ringer) return;
+    clearInterval(this.ringer);
+    this.ringer = undefined;
+    for (const oscillator of this.tones) oscillator.stop();
+    this.tones.clear();
+    this.tone = tone;
+    if (!tone || !this.audio) return;
+    const incoming = tone === "incoming";
     const play = () => {
       if (this.audio?.state !== "running") return;
       const begin = this.audio.currentTime;
-      for (const offset of [0, 0.23]) {
+      const durations = incoming ? [[520, 0, .18], [520, .23, .18]] : [[440, 0, 1], [480, 0, 1]];
+      for (const [frequency, offset, duration] of durations) {
         const oscillator = this.audio.createOscillator();
         const gain = this.audio.createGain();
-        oscillator.frequency.value = 520;
+        oscillator.frequency.value = frequency;
         gain.gain.setValueAtTime(0.0001, begin + offset);
-        gain.gain.exponentialRampToValueAtTime(0.08, begin + offset + 0.03);
-        gain.gain.exponentialRampToValueAtTime(0.0001, begin + offset + 0.17);
+        gain.gain.exponentialRampToValueAtTime(incoming ? 0.08 : 0.027, begin + offset + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, begin + offset + duration - .01);
         oscillator.connect(gain).connect(this.audio.destination);
+        this.tones.add(oscillator);
         oscillator.start(begin + offset);
-        oscillator.stop(begin + offset + 0.18);
-        oscillator.onended = () => { oscillator.disconnect(); gain.disconnect(); };
+        oscillator.stop(begin + offset + duration);
+        oscillator.onended = () => { this.tones.delete(oscillator); oscillator.disconnect(); gain.disconnect(); };
       }
     };
     play();
-    this.ringer = setInterval(play, 3_000);
+    this.ringer = setInterval(play, incoming ? 3_000 : 4_000);
   }
 }

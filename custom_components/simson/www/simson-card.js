@@ -7,7 +7,7 @@
 //  3. starts the call runtime and loads dashboard controls only when needed.
 // Everything heavy lives in simson-card-core.js (cards) and simson-runtime.js
 // (global call layer). Keep this file small and dependency free.
-const VERSION = "0.1.24";
+const VERSION = "0.1.25";
 
 function brandImage(variant = "mark") {
   const image = document.createElement("img");
@@ -72,6 +72,9 @@ if (!window.simson) {
     },
     get calls() { return manager ? manager.liveCalls : []; },
     get settings() { return manager ? manager.settings : null; },
+    browser(action, options) {
+      return loadCore().then(core => core.browserCallAction(action, options));
+    },
   };
   for (const name of ["call", "hangup", "answer", "decline", "configure", "mount", "registerTransport", "prepareMedia", "openDialer"]) {
     // Call straight through once loaded so a click keeps its user gesture.
@@ -79,6 +82,7 @@ if (!window.simson) {
   }
   window.simson = api;
   window.addEventListener("online", resumeRuntime);
+  window.addEventListener("simson:dashboard_phone", () => manager?.refreshDashboardPhone());
   document.addEventListener("visibilitychange", resumeRuntime);
   warmRuntime();
 }
@@ -112,6 +116,8 @@ class SimsonCard extends HTMLElement {
     if (this._impl) this._impl.hass = value;
   }
 
+  releasePhone() { this._impl?.releasePhone(); }
+
   connectedCallback() {
     if (this._impl) return;
     if (this.closest("[inert]")) {
@@ -121,7 +127,7 @@ class SimsonCard extends HTMLElement {
     if (!this._config.view) this._config = { view: this.constructor.defaultView, ...this._config };
     window.addEventListener("online", this._recover);
     document.addEventListener("visibilitychange", this._recover);
-    this._status("Opening Simson…");
+    if (this._config.view !== "popup") this._status("Opening Simson…");
     void this._mount();
   }
 
@@ -149,7 +155,7 @@ class SimsonCard extends HTMLElement {
       if (this._retries < 3 && navigator.onLine) {
         this._timer = setTimeout(() => { this._retries += 1; this._mount(); }, [600, 1500, 3500][this._retries]);
       }
-      this._status("Simson could not load.", true);
+      if (this._config.view !== "popup") this._status("Simson could not load.", true);
     } finally {
       this._loading = false;
     }
