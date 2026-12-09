@@ -214,7 +214,7 @@ export class BrowserPhone {
         onDisconnect: () => {
           if (!current() || this.reconnectRunning) return;
           this.transportFailed = true;
-          this.reconnect();
+          this.reconnect(this.connection === "ready" && document.visibilityState === "visible" && navigator.onLine !== false);
         },
         onInvite: (invite) => { if (current()) this.incoming(invite); },
       },

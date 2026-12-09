@@ -1,5 +1,6 @@
 """Resolve only push-enabled mobile devices assigned to a Home Assistant user."""
 import re
+from urllib.parse import urlsplit
 
 from .protocol import HA_ID
 
@@ -7,7 +8,7 @@ DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 MOBILE_OS = {"android", "ios", "ipados"}
 
 
-def companion_devices(hass):
+def companion_targets(hass):
     registrations = hass.data.get("mobile_app", {}).get("config_entries", {})
     devices = {}
     if not registrations:
@@ -34,8 +35,33 @@ def companion_devices(hass):
         if not service or not hass.services.has_service("notify", service):
             continue
         name = str(data.get("device_name") or entry.title)
-        devices.setdefault(user, {}).setdefault(device, (name[:80], service))
+        devices.setdefault(user, {}).setdefault(device, (name[:80], service, entry))
     return devices
+
+
+def companion_devices(hass):
+    return {user: {device: (name, service) for device, (name, service, _) in targets.items()}
+            for user, targets in companion_targets(hass).items()}
+
+
+async def send_call_notification(hass, target, body):
+    """Prefer Companion's remote provider for call alerts and their clear messages."""
+    _, service, entry = target
+    app = entry.data.get("app_data") or {}
+    url = urlsplit(app.get("push_url") or "")
+    if (app.get("push_token") and url.scheme == "https"
+            and url.netloc == "mobile-apps.home-assistant.io"):
+        try:
+            from homeassistant.components.mobile_app.notify import _send_message
+        except ImportError:
+            # Older Core versions only expose the device notification action.
+            pass
+        else:
+            from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+            await _send_message(async_get_clientsession(hass), entry.title, entry.data, body)
+            return
+    await hass.services.async_call("notify", service, body, blocking=True)
 
 
 async def active_users(hass):

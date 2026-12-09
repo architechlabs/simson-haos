@@ -54,6 +54,7 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(set(target[USER]), {"ipad", "iphone"})
         self.assertEqual(set(target[OTHER]), {"android"})
 
+
     def test_people_requires_ownership_and_live_site_assignments(self):
         caller = SimpleNamespace(extension="100", enabled=True, gateway=False, video=True)
         recipient = SimpleNamespace(extension="101", enabled=True, gateway=False, video=True)
@@ -102,6 +103,28 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(other.calls, {})
 
 
+class CompanionDeliveryTest(unittest.IsolatedAsyncioTestCase):
+    async def test_official_cloud_push_does_not_wait_for_a_local_connection(self):
+        notify = ModuleType("homeassistant.components.mobile_app.notify")
+        aiohttp = ModuleType("homeassistant.helpers.aiohttp_client")
+        session = object()
+        aiohttp.async_get_clientsession = lambda _: session
+        entry = SimpleNamespace(title="Fixture", data={"app_data": {
+            "push_url": "https://mobile-apps.home-assistant.io/api/sendPush/android",
+            "push_token": "fixture",
+        }})
+        delivered = []
+
+        async def remote(client, title, registration, body):
+            delivered.append((client, title, registration, body))
+
+        notify._send_message = remote
+        send = importlib.import_module(f"{PACKAGE}.companion").send_call_notification
+        body = {"message": "Incoming call", "data": {"tag": "fixture", "ttl": 20}}
+        with patch.dict(sys.modules, {notify.__name__: notify, aiohttp.__name__: aiohttp}):
+            await send(SimpleNamespace(), ("Fixture", "mobile_app_fixture", entry), body)
+        self.assertEqual(delivered, [(session, entry.title, entry.data, body)])
+
 class CallDeliveryTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         exceptions = ModuleType("homeassistant.exceptions")
@@ -109,14 +132,19 @@ class CallDeliveryTest(unittest.IsolatedAsyncioTestCase):
         dispatch = ModuleType("homeassistant.helpers.dispatcher")
         dispatch.async_dispatcher_send = lambda *_: None
         companion = ModuleType(f"{PACKAGE}.companion")
-        companion.companion_devices = lambda _: {
-            USER: {"my-phone": ("My phone", "private-destination-one")},
-            OTHER: {"other-phone": ("Other phone", "private-destination-two")},
+        companion.companion_targets = lambda _: {
+            USER: {"my-phone": ("My phone", "private-destination-one", None)},
+            OTHER: {"other-phone": ("Other phone", "private-destination-two", None)},
         }
 
         async def active(_):
             return {USER: object(), OTHER: object()}
         companion.active_users = active
+
+        async def push(hass, target, body):
+            await hass.services.async_call("notify", target[1], body, blocking=True)
+
+        companion.send_call_notification = push
         with patch.dict(sys.modules, {
             exceptions.__name__: exceptions, dispatch.__name__: dispatch, companion.__name__: companion,
         }):

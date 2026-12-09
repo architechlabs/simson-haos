@@ -14,9 +14,20 @@ REDACT = {"token", "access_token", "refresh_token", "id_token", "tenant_id", "si
 
 async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: SimsonConfigEntry) -> dict[str, Any]:
     data = entry.runtime_data.coordinator.data
+    site = hass.data.get("simson_v2", {}).get("sites", {}).get(entry.data.get("site_id"))
+    notifications = {}
+    if site is not None and site.entry is entry:
+        notifications = {
+            "feed": site.connection,
+            "enabled": site.notifications_enabled,
+            "assignments": len(site.routes),
+            "call_events": dict(site.journal.totals),
+            "outcomes": dict(site.notification_counts),
+        }
     return {
         "entry": async_redact_data(dict(entry.data), REDACT),
-        "options": dict(entry.options),
+        "options": async_redact_data(dict(entry.options), REDACT | {"routes"}),
+        "notifications": notifications,
         "workspace": {
             "presence_state": data.presence_state,
             "phones": len([ext for ext in data.extensions.values() if not ext.gateway]),

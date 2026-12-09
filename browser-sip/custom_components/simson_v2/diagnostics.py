@@ -11,4 +11,5 @@ async def async_get_config_entry_diagnostics(hass, entry):
         "notification_assignments": len(site.routes),
         "notifications_enabled": site.notifications_enabled,
         "observed_events": dict(site.journal.totals),
+        "notification_outcomes": dict(site.notification_counts),
     }

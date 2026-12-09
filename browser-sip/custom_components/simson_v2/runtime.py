@@ -1,6 +1,6 @@
 """Keep call events and notification delivery local to the selected HA site."""
 from asyncio import Lock, gather, sleep
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import datetime, timezone
 from time import monotonic
 
@@ -8,7 +8,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from urllib.parse import urlencode
 
-from .companion import active_users, companion_devices
+from .companion import active_users, companion_targets, send_call_notification
 from .journal import Journal
 from .people import mapped_extension
 from .protocol import DOMAIN, MAX_CALLS
@@ -32,6 +32,7 @@ class Site:
         self.pending_rings = {}
         self.notification_tasks = set()
         self.deliveries = {}
+        self.notification_counts = Counter()
         self.delivery_locks = {}
         self.pickup_watchers = 0
         self.expiry_timer = None
@@ -159,14 +160,15 @@ class Site:
                 self.delivery_locks.pop(call_id, None)
 
     def report_notification(self, event, status):
+        self.notification_counts[status] += 1
         payload = {key: event[key] for key in ("call_id", "endpoint_id", "extension", "revision")}
         payload.update(site_id=self.site_id, status=status)
         self.hass.bus.async_fire(f"{DOMAIN}_notification", payload)
         async_dispatcher_send(self.hass, self.notification_signal, payload)
 
-    async def notify_devices(self, services, body, event, status):
-        results = await gather(*(self.hass.services.async_call("notify", service, body, blocking=True)
-                                 for service in services), return_exceptions=True)
+    async def notify_devices(self, targets, body, event, status):
+        results = await gather(*(send_call_notification(self.hass, target, body)
+                                 for target in targets), return_exceptions=True)
         if any(isinstance(result, BaseException) for result in results):
             self.report_notification(event, "delivery_failed")
         if any(not isinstance(result, BaseException) for result in results):
@@ -180,15 +182,18 @@ class Site:
             if not delivered:
                 return
             user_id, device_ids = delivered
-            current = companion_devices(self.hass).get(user_id, {})
-            targets = [current[device][1] for device in device_ids if device in current]
+            current = companion_targets(self.hass).get(user_id, {})
+            targets = [current[device] for device in device_ids if device in current]
             if targets:
                 await self.notify_devices(targets, {
                     "message": "clear_notification", "data": {"tag": tag},
                 }, event, "clear_requested")
             return
         route = self.routes.get(event["endpoint_id"])
-        if not self.notifications_enabled or not route or mapped_extension(self, event["endpoint_id"], route) != event["extension"] or call_id in self.deliveries or route["user_id"] not in await active_users(self.hass):
+        if not self.notifications_enabled or call_id in self.deliveries:
+            return
+        if not route or mapped_extension(self, event["endpoint_id"], route) != event["extension"] or route["user_id"] not in await active_users(self.hass):
+            self.report_notification(event, "no_assignment")
             return
         # An answer/end can arrive while looking up the user.
         current = self.calls.get(call_id)
@@ -196,7 +201,7 @@ class Site:
                 or current[1] <= monotonic() or self.routes.get(event["endpoint_id"]) != route
                 or mapped_extension(self, event["endpoint_id"], route) != event["extension"]):
             return
-        devices = companion_devices(self.hass).get(route["user_id"], {})
+        devices = companion_targets(self.hass).get(route["user_id"], {})
         configured_devices = route["devices"]
         selected = tuple(device for device in configured_devices if device in devices) if configured_devices else tuple(devices)[:16]
         if not selected:
@@ -205,10 +210,11 @@ class Site:
         self.deliveries[call_id] = (route["user_id"], selected)
         query = urlencode({"simson_site": self.site_id, "simson_extension": event["extension"], "simson_call": call_id})
         path = f'{route["dashboard_path"]}?{query}'
-        await self.notify_devices([devices[device][1] for device in selected], {
+        remaining = max(0, int(current[1] - monotonic()))
+        await self.notify_devices([devices[device] for device in selected], {
             "title": event["caller"], "message": f'Incoming call · Extension {event["extension"]}',
             "data": {
-                "tag": tag, "url": path, "clickAction": path, "ttl": 20, "priority": "high",
+                "tag": tag, "url": path, "clickAction": path, "ttl": min(20, remaining), "priority": "high",
                 "persistent": True, "sticky": True,
                 "channel": "Simson incoming calls", "importance": "high", "visibility": "private",
                 "push": {"interruption-level": "time-sensitive", "sound": "default"},

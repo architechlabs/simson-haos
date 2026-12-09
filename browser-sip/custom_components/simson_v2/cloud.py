@@ -216,7 +216,9 @@ class CallFeed:
         ) as response:
             if response.status == 401:
                 if self.shared_access is not None:
-                    raise Reauthorize
+                    # A shared access token can expire or rotate between reading
+                    # it and opening the stream. Try the current session again.
+                    raise CloudUnavailable
                 if used == self.access_token:
                     self.expires = 0
                 raise CloudUnavailable
