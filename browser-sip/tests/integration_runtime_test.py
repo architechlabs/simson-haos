@@ -180,6 +180,44 @@ class CallDeliveryTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(*self.pending)
         self.pending.clear()
 
+    async def test_room_permissions_signaling_and_events(self):
+        rooms = importlib.import_module(f"{PACKAGE}.rooms")
+        self.site.inventory = {"phones": {ENDPOINT: SimpleNamespace(id=ENDPOINT, extension="1200", enabled=True, gateway=False, video=True)}}
+        self.site.hass.states = SimpleNamespace(get=lambda entity: True)
+        draft = {"camera":"camera.door","microphone":"browser","speaker":"display","phone":"",
+                 "display":"media_player.kitchen","dashboard":"lovelace","view":"call-screen",
+                 "viewer":OTHER,"actions":{"ringing":["script.chime"]},"layout":{},"revision":0}
+        for bad in [{"actions":{"ended":["lock.open"]}},{"microphone":"sip","phone":ENDPOINT},
+                    {"viewer":"unassigned"},{"camera":"rtsp://invalid"},{"layout":{"node":[-1,0]}}]:
+            with self.assertRaises(ValueError):
+                rooms.validate(self.site,ENDPOINT,{**draft,**bad},{USER,OTHER})
+        room = rooms.validate(self.site,ENDPOINT,draft,{USER,OTHER})
+        self.site.entry.options["rooms"] = {ENDPOINT:room}
+        actions=[]
+        async def dispatch(domain,action,data,blocking):
+            actions.append((domain,action,data["entity_id"]))
+        self.site.hass.services.async_call=dispatch
+        self.site.entry.options["notifications_enabled"]=False
+        self.assertTrue(await self.site.ingest(protocol.parse_event(event(),SITE)))
+        await self.settle()
+        self.assertEqual(actions,[("script","turn_on","script.chime")])
+        client,viewer=object(),object()
+        def send(user,op,conn,body=""):
+            return rooms.signal(self.site,ENDPOINT,user,op,CALL,body,conn)
+        send(USER,"offer",client,"v=0 offer")
+        with self.assertRaises(ValueError):
+            send(USER,"poll",viewer)
+        self.assertEqual(send(OTHER,"poll",viewer)["offer"],"v=0 offer")
+        send(OTHER,"answer",viewer,"v=0 answer")
+        self.assertEqual(send(USER,"check",client)["answer"],"v=0 answer")
+        with self.assertRaises(ValueError):
+            send(OTHER,"answer",object(),"v=0 replacement")
+        self.assertEqual(send(OTHER,"poll",object()),{})
+        send(USER,"stop",client)
+        self.assertEqual(send(OTHER,"poll",viewer),{})
+        self.site.routes[ENDPOINT]["user_id"]=OTHER
+        self.assertIsNone(rooms.current(self.site,ENDPOINT))
+
     async def test_only_owned_selected_device_and_clear(self):
         normal = protocol.parse_event(event(), SITE)
         self.assertTrue(await self.site.ingest(normal))

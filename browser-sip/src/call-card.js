@@ -86,6 +86,7 @@ template.innerHTML = `
       <button id="play" type="button" hidden><ha-icon icon="mdi:volume-high"></ha-icon>Play call media</button>
       <div class="actions" id="controls" hidden>
         <button id="answer" type="button" class="primary"><ha-icon icon="mdi:phone-incoming"></ha-icon>Answer</button>
+        <button id="answer-room" type="button" hidden>Answer in room</button>
         <button id="answer-camera" type="button"><ha-icon icon="mdi:video-outline"></ha-icon>Answer with camera</button>
         <button id="mute" type="button" aria-pressed="false">Mute</button>
         <button id="speaker" type="button" aria-pressed="false"><ha-icon icon="mdi:volume-off"></ha-icon><span>Mute speaker</span></button>
@@ -98,6 +99,12 @@ template.innerHTML = `
       </form>
       <details id="tones" hidden><summary>Keypad tones</summary><div class="keypad" id="keypad"></div></details>
       <button id="enable-ring" type="button" hidden>Enable ringing sound</button>
+      <details id="alerts" hidden>
+        <summary>Background call alerts</summary>
+        <p id="alert-status" role="status"></p>
+        <p class="hint">In the Companion app, allow notifications and sound. On Android, check the Simson incoming calls channel. On iPhone and iPad, allow time-sensitive alerts. Tap Open to answer to join using this device.</p>
+        <button type="button" id="refresh-alerts">Check again</button>
+      </details>
       <button id="disconnect" type="button" hidden>Disconnect</button>
     </section>
   </ha-card>`;
@@ -142,6 +149,9 @@ class SimsonCallCard extends HTMLElement {
         "Couldn’t send the transfer request. Check the destination and the active call.");
     });
     this.el.video.addEventListener("click", () => void this.call(true));
+    this.el["answer-room"].addEventListener("click",()=>{
+      if(this.roomSettings && this.roomCall===this.phone?.call)void this.phone.answerRoom(this.ha,this.roomSettings);
+    });
     this.el.answer.addEventListener("click", () => void this.phone?.answer(false));
     this.el["answer-camera"].addEventListener("click", () => void this.phone?.answer(true));
     this.el.mute.addEventListener("click", () => this.phone?.toggleMute());
@@ -158,6 +168,10 @@ class SimsonCallCard extends HTMLElement {
     });
     this.el["take-over"].addEventListener("click", () => this.binding?.group.takeOver());
     this.el.extension.addEventListener("input", () => this.el.extension.setCustomValidity(""));
+    this.el.alerts.addEventListener("toggle", () => {
+      if (this.el.alerts.open) void this.checkAlerts();
+    });
+    this.el["refresh-alerts"].addEventListener("click", () => void this.checkAlerts());
     this.el.disconnect.addEventListener("click", () => void this.binding?.group.disconnect(this.snapshot.connection !== "waiting"));
     this.el["enable-ring"].addEventListener("click", () => this.binding?.group.enableRing());
     this.el.people.addEventListener("toggle", () => { if (this.el.people.open) void this.loadPeople(); });
@@ -177,7 +191,10 @@ class SimsonCallCard extends HTMLElement {
     const changed = this.ha?.connection !== value?.connection;
     const changedUser = this.ha?.user?.id !== value?.user?.id;
     this.ha = value;
-    if (changed || changedUser) this.resetPeople();
+    if (changed || changedUser) {
+      this.resetPeople();
+      this.resetAlerts();
+    }
     if (changedUser && this.config?.siteId) {
       const group = this.binding?.group;
       this.leaveSession();
@@ -426,6 +443,45 @@ class SimsonCallCard extends HTMLElement {
     });
   }
 
+  resetAlerts() {
+    this.alertRequest = null;
+    this.el.alerts.open = false;
+    this.el["alert-status"].textContent = "";
+    this.el["refresh-alerts"].disabled = false;
+  }
+
+  async checkAlerts() {
+    const { siteId, extension } = this.config || {};
+    if (!siteId || !this.ha?.callWS) return;
+    const request = this.alertRequest = Symbol();
+    const status = this.el["alert-status"];
+    status.textContent = "Checking the Home Assistant listener and your devices…";
+    this.el["refresh-alerts"].disabled = true;
+    try {
+      const { alerts } = await this.ha.callWS({ type: "simson_v2/my_calls", site_id: siteId, alert_status: true });
+      if (this.alertRequest !== request) return;
+      const target = alerts.targets[extension];
+      const messages = [];
+      if (!alerts.enabled) messages.push("Call notifications are disabled in the Simson integration.");
+      if (alerts.listener !== "connected") messages.push(alerts.listener === "sign_in_required"
+        ? "Sign in again under Home Assistant → Devices & services → Simson."
+        : "The background listener is reconnecting. Calls may not alert you yet.");
+      if (!target) messages.push("Ask your administrator to assign this line to your Home Assistant account.");
+      else {
+        if (target.names.length) messages.push("Calls to " + extension + " are mapped to " + target.names.join(", ") + ".");
+        else messages.push("No push device is available. Sign into the Companion app with this account and enable notifications.");
+        if (target.missing) messages.push("A selected device is missing. Update Call notifications in Simson → Integrations → Home Assistant.");
+        if (alerts.enabled && alerts.listener === "connected" && target.names.length)
+          messages.push("Home Assistant listens while the app is closed. This check cannot confirm delivery on the device.");
+      }
+      status.textContent = messages.join(" ");
+    } catch {
+      if (this.alertRequest === request) status.textContent = "Couldn’t check alerts. Check the Simson companion version and connection.";
+    } finally {
+      if (this.alertRequest === request) this.el["refresh-alerts"].disabled = false;
+    }
+  }
+
   renderPickup() {
     const visible = this.viewAccess.primary && this.pickupID && !this.snapshot.call;
     const ringing = visible && this.pickupState;
@@ -494,6 +550,7 @@ class SimsonCallCard extends HTMLElement {
   }
 
   leaveSession() {
+    this.resetAlerts();
     const binding = this.binding;
     this.binding = null;
     for (const id of ["password", "relay-user", "relay-password"]) this.el[id].value = "";
@@ -677,6 +734,7 @@ class SimsonCallCard extends HTMLElement {
     this.el.camera.checked = shareCamera;
     this.renderCameraChoice();
     this.el.directory.hidden = !ready || !!call || view !== "contacts" && (view !== "combined" || this.config?.contacts.length === 0);
+    this.el.alerts.hidden = !primary || !!call || !this.config?.siteId || !["combined", "dialer", "controls"].includes(view);
     this.el.disconnect.hidden = !primary || connection === "offline" && !snapshot.remembered || !!call;
     this.el.disconnect.textContent = connection === "waiting" ? "Cancel waiting" : snapshot.remembered ? "Disconnect and forget" : "Disconnect";
     const group = this.binding?.group;
@@ -695,6 +753,20 @@ class SimsonCallCard extends HTMLElement {
     this.el.peer.textContent = knownPeer?.name || call?.callerName || (call?.peer ? `Extension ${call.peer}` : "Private caller");
     this.el.controls.hidden = !call || !primary;
     this.el.answer.hidden = !incoming;
+    if(!incoming){
+      this.roomCall=null;this.roomSettings=null;this.el["answer-room"].hidden=true;
+    }else if(primary&&this.phone?.call&&this.roomCall!==this.phone.call&&this.ha?.callWS&&this.config.siteId){
+      const invitation=this.roomCall=this.phone.call;
+      this.ha.callWS({type:"simson_v2/rooms",op:"resolve",site_id:this.config.siteId,extension:this.config.extension}).then(room=>{
+        if(!room.endpoint||this.roomCall!==invitation||this.phone?.call!==invitation)return;
+        this.roomSettings=room;
+        const button=this.el["answer-room"];
+        const source=room.microphone==="camera"?"Camera mic":room.microphone==="sip"?"Mic "+room.number:"This mic";
+        const output=room.speaker==="display"?"TV audio":room.speaker==="sip"?"Speaker "+(room.output_number||room.number):"This speaker";
+        button.textContent=["Answer in room",source,output,(call.video||room.microphone==="camera")&&room.camera,room.display].filter(Boolean).join(" · ");
+        button.hidden=false;
+      }).catch(()=>{});
+    }
     this.el["answer-camera"].hidden = !incoming || !call.video;
     this.el.end.disabled = call?.phase === "ending";
     this.el.end.querySelector("span").textContent = incoming ? "Decline" : active ? "End call" : "Cancel call";
@@ -705,7 +777,7 @@ class SimsonCallCard extends HTMLElement {
     this.el.speaker.setAttribute("aria-pressed", String(Boolean(call?.speakerMuted)));
     this.el.speaker.querySelector("span").textContent = call?.speakerMuted ? "Unmute speaker" : "Mute speaker";
     const cameraToggle = this.el["toggle-camera"];
-    cameraToggle.hidden = !active || !call.video;
+    cameraToggle.hidden = !active || !call.video || Boolean(call.room && !local?.getVideoTracks().length);
     cameraToggle.disabled = Boolean(call?.cameraChanging);
     cameraToggle.setAttribute("aria-pressed", String(Boolean(call?.camera)));
     cameraToggle.querySelector("span").textContent = call?.cameraChanging ? "Starting camera…" :
@@ -721,7 +793,7 @@ class SimsonCallCard extends HTMLElement {
     const playback = media && call && !incoming ? remote : null;
     const videoTracks = (call?.video && playback?.getVideoTracks()) || [];
     const audioPlayer = this.el["remote-audio"];
-    audioPlayer.muted = Boolean(call?.speakerMuted);
+    audioPlayer.muted = Boolean(call?.speakerMuted || (call?.room && call.roomOutput!=="browser"));
     // Keep the muted inline player independent of audio playback permission.
     this.el.media.hidden = !media || !call?.video || incoming;
     const audioChanged = this.setPlayerTracks(audioPlayer, playback?.getAudioTracks() ?? []);

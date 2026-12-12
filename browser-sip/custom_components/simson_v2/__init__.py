@@ -108,7 +108,8 @@ async def async_detach_site(hass, site):
     if sites.get(site.site_id) is site:
         sites.pop(site.site_id)
     site.stop_expiry()
-    tasks = [*site.tasks, *site.notification_tasks]
+    tasks = [*site.tasks, *site.notification_tasks, *site.room_tasks]
+    site.room_sessions.clear()
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)

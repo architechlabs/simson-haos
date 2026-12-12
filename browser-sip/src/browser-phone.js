@@ -1,4 +1,5 @@
 import { Invitation, Inviter, Registerer, RegistererState, SessionState, UserAgent, Web } from "sip.js";
+import { RoomMedia } from "./room-media.js";
 import { sipDestination } from "./config.js";
 
 const retryDelays = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
@@ -113,6 +114,7 @@ export class PhoneRegisterer extends Registerer {
 
 export class BrowserPhone {
   constructor(config, publish, iceServers = [], restoredLogin = false) {
+    this.roomSources = new WeakMap();
     this.config = config;
     // Managed lines have a public 443 route that works on more networks.
     // The direct SIP listener remains available if that route is down.
@@ -142,6 +144,7 @@ export class BrowserPhone {
   }
 
   update(values) {
+    if(values.call===null)this.call?.room?.close();
     Object.assign(this, values);
     const call = this.call;
     const handler = call?.session.sessionDescriptionHandler;
@@ -150,7 +153,7 @@ export class BrowserPhone {
       connection: this.connection,
       message: this.message ?? "",
       call: call ? { phase: call.phase, peer: call.peer, callerName: call.callerName, video: call.video, muted: call.muted,
-        speakerMuted: Boolean(call.speakerMuted), camera: Boolean(camera), cameraChanging: Boolean(call.cameraChanging),
+        speakerMuted: Boolean(call.speakerMuted), camera: Boolean(camera), cameraChanging: Boolean(call.cameraChanging), room: Boolean(call.room), roomOutput: call.room?.speaker,
         mediaConnection: handler?.peerConnection?.connectionState, outgoing: call.outgoing } : null,
       local: handler?.localMediaStream,
       remote: handler?.remoteMediaStream,
@@ -201,7 +204,7 @@ export class BrowserPhone {
       logBuiltinEnabled: false,
       noAnswerTimeout: 45,
       transportOptions: { server: this.websocket, traceSip: false, connectionTimeout: 8, keepAliveInterval: 25 },
-      sessionDescriptionHandlerFactory: (session) => new PhoneMedia(session.userAgent.getLogger("media"), factory, {
+      sessionDescriptionHandlerFactory: (session) => new PhoneMedia(session.userAgent.getLogger("media"), (...args) => this.roomSources.has(session) ? Promise.resolve(this.roomSources.get(session)) : factory(...args), {
         iceGatheringTimeout: this.iceServers.length ? 4_000 : 1_200,
         peerConnectionConfiguration: { iceServers: this.iceServers, bundlePolicy: "balanced", rtcpMuxPolicy: "require" },
       }, Boolean(this.config.siteId)),
@@ -371,7 +374,9 @@ export class BrowserPhone {
       if (this.call !== call) return;
       if (state === SessionState.Established) {
         call.phase = "active";
+        if (call.room) void call.room.connect(this,call).catch(()=>{if(this.call===call)void this.end("Room audio is unavailable.")});
       } else if (state === SessionState.Terminated) {
+        call.room?.close();
         this.call = null;
       }
       this.update({});
@@ -420,6 +425,27 @@ export class BrowserPhone {
     }
   }
 
+  async answerRoom(hass,settings) {
+    const call=this.call;
+    if(call?.phase!=="incoming")return;
+    call.phase="connecting";
+    this.update({});
+    const room=call.room=new RoomMedia(hass,this.config.siteId,settings,message=>{if(this.call===call)this.update({message})});
+    try{
+      const fresh=await hass.callWS({type:"simson_v2/rooms",op:"resolve",site_id:this.config.siteId,extension:this.config.extension});
+      if(this.call!==call||Object.keys({...fresh,...settings}).some(key=>fresh[key]!==settings[key]))throw new Error("Room changed");
+      const stream=await room.prepare(call.video);
+      if(this.call!==call||call.phase!=="connecting")throw new Error("Call changed");
+      this.roomSources.set(call.session,stream);
+      const options=mediaOptions(call.video,Boolean(stream.getVideoTracks().length));
+      call.session.sessionDescriptionHandlerOptionsReInvite=options;
+      await call.session.accept({sessionDescriptionHandlerOptions:options});
+    }catch{
+      room.close();
+      if(this.call===call)await this.end("Room unavailable. Check the live camera, microphone and room devices.");
+    }
+  }
+
   async answer(camera) {
     const call = this.call;
     if (call?.phase !== "incoming") return;
@@ -441,6 +467,7 @@ export class BrowserPhone {
   async end(message = "") {
     const call = this.call;
     if (!call || call.phase === "ending") return;
+    call.room?.close();
     call.phase = "ending";
     this.update({ message });
     try {
@@ -458,6 +485,7 @@ export class BrowserPhone {
     const call = this.call;
     if (call?.phase !== "active") return;
     call.muted = !call.muted;
+    if(call.room?.input)call.room.input.enabled=!call.muted;
     for (const track of call.session.sessionDescriptionHandler.localMediaStream.getAudioTracks()) track.enabled = !call.muted;
     this.update({});
   }
@@ -465,12 +493,18 @@ export class BrowserPhone {
   toggleSpeaker() {
     if (this.call?.phase !== "active") return;
     this.call.speakerMuted = !this.call.speakerMuted;
+    this.call.room?.setSpeaker(!this.call.speakerMuted);
     this.update({});
   }
 
   async toggleCamera() {
     const call = this.call;
     if (call?.phase !== "active" || !call.video || call.cameraChanging) return;
+    if(call.room){
+      const track=call.room.stream?.getVideoTracks()[0];
+      if(track){track.enabled=!track.enabled;this.update({})}
+      return;
+    }
     const handler = call.session.sessionDescriptionHandler;
     const video = handler?.peerConnection?.getTransceivers().find(item => item.receiver.track.kind === "video");
     if (!video || !["sendrecv", "sendonly", "recvonly"].includes(video.currentDirection)) {
@@ -548,6 +582,7 @@ export class BrowserPhone {
   async close(message = "") {
     if (this.closed) return;
     this.closed = true;
+    this.call?.room?.close();
     this.password = null;
     clearTimeout(this.timer);
     clearTimeout(this.registrationTimer);

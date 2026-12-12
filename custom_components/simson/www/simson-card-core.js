@@ -56,6 +56,20 @@ const el = (tag, attrs = {}, ...children) => {
 
 const inventories = new WeakMap();
 const extensionPattern = /^[1-9][0-9]{1,7}$/;
+// Each visible card and the global incoming popup share a single in-flight
+// permission check. Never carry an assignment across HA connections or users.
+const lineRequests = new WeakMap();
+function requestLines(connection,key,siteId){
+  let requests=lineRequests.get(connection);
+  if(!requests){requests=new Map();lineRequests.set(connection,requests)}
+  if(requests.has(key))return requests.get(key);
+  const promise=connection.sendMessagePromise({type:"simson_v2/my_calls",site_id:siteId});
+  requests.set(key,promise);
+  const finish=()=>{if(requests.get(key)===promise)requests.delete(key)};
+  promise.then(finish,finish);
+  setTimeout(finish,2500);
+  return promise;
+}
 const linePreferenceEvent = "simson-browser-line-changed";
 const browserBundle = new URL("./browser-sip/simson-call-card.js", import.meta.url);
 const release = new URL(import.meta.url).searchParams.get("v");
@@ -408,7 +422,7 @@ class SimsonCardImpl extends HTMLElement {
       if (this._lineLookup === lookup && this.isConnected) this._renderBrowserPhone();
     };
     lookup.timer = setTimeout(() => { lookup.done = true; lookup.error = true; render(); }, 2_500);
-    connection.sendMessagePromise({ type: "simson_v2/my_calls", site_id: site.site_id }).then(({ calls, extensions }) => {
+    requestLines(connection,key,site.site_id).then(({ calls, extensions }) => {
       if (!Array.isArray(extensions)) throw new Error("Invalid Simson assignment response");
       const assigned = [...new Set(extensions.filter(number => typeof number === "string" && extensionPattern.test(number)))];
       const params = new URLSearchParams(location.search);

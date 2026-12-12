@@ -144,11 +144,18 @@ async def save_route(hass, site, endpoint, number, user, devices, path):
         if endpoint not in routes and len(routes) >= MAX_ROUTES:
             raise ValueError("This location has reached its notification mapping limit.")
         routes[endpoint] = {"extension": number, "user_id": user, "devices": selected, "dashboard_path": path}
-    hass.config_entries.async_update_entry(site.entry, options={**site.entry.options, "routes": routes})
+    options={**site.entry.options, "routes": routes}
+    if site.routes.get(endpoint,{}).get("user_id") != user:
+        options["rooms"] = {key:value for key,value in options.get("rooms",{}).items() if key!=endpoint}
+        site.room_sessions.pop(endpoint,None)
+    hass.config_entries.async_update_entry(site.entry,options=options)
     async_dispatcher_send(hass, site.route_signal)
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/my_calls", **SITE})
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/my_calls", **SITE,
+    vol.Optional("alert_status", default=False): bool,
+})
 @websocket_api.async_response
 async def ws_my_calls(hass, connection, msg):
     site = get_site(hass, msg["site_id"])
@@ -158,10 +165,24 @@ async def ws_my_calls(hass, connection, msg):
         return
     phones = assigned_phones(site, user.id)
     owned = {phone.id: phone.extension for phone in phones}
-    connection.send_result(msg["id"], {
+    payload = {
         "calls": [event for event in site.live_calls() if owned.get(event["endpoint_id"]) == event["extension"]],
-        "extensions": sorted(phone.extension for phone in phones),
-    })
+        "extensions": sorted(owned.values()),
+    }
+    if msg.get("alert_status"):
+        devices = companion_devices(hass).get(user.id, {})
+        targets = {}
+        for endpoint, number in owned.items():
+            configured = site.routes[endpoint]["devices"]
+            selected = configured or tuple(devices)[:16]
+            targets[number] = {
+                "names": [devices[key][0] for key in selected if key in devices],
+                "missing": sum(key not in devices for key in configured),
+                "automatic": not configured,
+            }
+        payload["alerts"] = {"listener": site.connection, "enabled": site.notifications_enabled,
+                             "targets": targets}
+    connection.send_result(msg["id"], payload)
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/watch_pickup", **SITE, vol.Required("call_id"): str})
@@ -239,7 +260,91 @@ async def ws_watch_pickup(hass, connection, msg):
     update()
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/rooms", vol.Required("op"): vol.In(("list","save","remove","resolve","offer","check","answer","poll","stop")),
+    vol.Optional("site_id", default=""): str, vol.Optional("endpoint",default=""): str,
+    vol.Optional("extension",default=""): str, vol.Optional("draft",default={}): dict,
+    vol.Optional("generation",default=""): str, vol.Optional("sdp",default=""): str,
+})
+@websocket_api.async_response
+async def ws_rooms(hass, connection, msg):
+    from . import rooms
+    from .button import automation_names
+    op, user, endpoint = msg["op"], connection.user, msg["endpoint"]
+    try:
+        if not user.is_active or (op in ("list","save","remove") and not user.is_admin):
+            raise ValueError
+        sites = hass.data[DOMAIN]["sites"]
+        if op=="list":
+            users = await active_users(hass)
+            result = {"users":[{"id":uid,"name":item.name} for uid,item in users.items()], "sites":[]}
+            for site in tuple(sites.values()):
+                routes = await hass.async_add_executor_job(automation_names, site.site_id)
+                result["sites"].append({"id":site.site_id, "name":site.entry.title,
+                    "rooms":site.entry.options.get("rooms",{}), "automations":routes,
+                    "phones":[{"id":p.id,"name":p.name,"number":p.extension,"video":p.video,"mapped":p.id in site.routes}
+                              for p in (site.inventory or {}).get("phones",{}).values() if p.enabled and not p.gateway]})
+        else:
+            site = sites[msg["site_id"]]
+            if op in ("save","remove"):
+                routes = await hass.async_add_executor_job(automation_names, site.site_id) if op=="save" else ()
+                users = await active_users(hass)
+                if sites.get(site.site_id) is not site:
+                    raise ValueError
+                saved = dict(site.entry.options.get("rooms",{}))
+                draft = msg["draft"]
+                if type(draft.get("revision")) is not int or draft["revision"] != saved.get(endpoint,{}).get("revision",0):
+                    raise ValueError
+                if op=="remove":
+                    saved.pop(endpoint)
+                else:
+                    saved[endpoint] = rooms.validate(site,endpoint,draft,users,routes)
+                site.room_sessions.pop(endpoint,None)
+                hass.config_entries.async_update_entry(site.entry,options={**site.entry.options,"rooms":saved})
+                result = {}
+            elif op=="resolve":
+                result = {}
+                phones = (site.inventory or {}).get("phones",{})
+                for key,route in site.routes.items():
+                    if route["user_id"]!=user.id or msg["extension"]!=mapped_extension(site,key,route):
+                        continue
+                    room = rooms.current(site,key)
+                    if not room:
+                        continue
+                    other = phones.get(room["phone"])
+                    output = phones.get(room.get("output_phone") or room["phone"])
+                    if "sip" in (room["microphone"], room["speaker"]) and any(
+                        not p or not p.enabled or p.gateway or p.id == key for p in (other, output)
+                    ):
+                        raise ValueError
+                    result = {k:room[k] for k in ("camera","microphone","speaker","display","dashboard","view","revision")}
+                    result.update(endpoint=key,
+                                  number=other.extension if "sip" in (room["microphone"],room["speaker"]) else "",
+                                  output_number=output.extension if room["speaker"]=="sip" else "")
+                    break
+            else:
+                result = rooms.signal(site,endpoint,user.id,op,msg["generation"],msg["sdp"],connection)
+        connection.send_result(msg["id"], result)
+    except (ValueError, KeyError, TypeError):
+        connection.send_error(msg["id"], "invalid_room", "Check device access, assignments and current room revision.")
+
+
+async def silence_alert(hass, event):
+    action = event.data.get("action")
+    if not isinstance(action,str) or not action.startswith("SIMSON_SILENCE_"):
+        return
+    call_id = action.removeprefix("SIMSON_SILENCE_")
+    for site in hass.data[DOMAIN]["sites"].values():
+        delivery = site.deliveries.get(call_id)
+        call = site.calls.get(call_id)
+        if delivery and delivery[0] == event.context.user_id and call and call[0]["state"] == "ringing":
+            site.queue_delivery({**call[0],"state":"missed"})
+
+
 def register(hass):
+    async def on_action(event):
+        await silence_alert(hass,event)
+    hass.bus.async_listen("mobile_app_notification_action",on_action)
     hass.http.register_view(CallWebhook())
-    for command in (ws_directory, ws_set_route, ws_my_calls, ws_watch_pickup, ws_people):
+    for command in (ws_directory, ws_set_route, ws_my_calls, ws_watch_pickup, ws_people, ws_rooms):
         websocket_api.async_register_command(hass, command)

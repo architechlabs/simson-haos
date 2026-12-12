@@ -187,3 +187,20 @@ reconnects and requests available events after its last cursor. Normal refreshin
 continues to check call state while the stream is unavailable. Connections
 made before this feature need **Reconfigure / sign in again** once to grant
 the new "live call events" permission.
+
+## Background call alerts
+
+Open **Background call alerts** on the phone card to check the site listener and see which of your Companion devices are selected for this extension. The integration stays connected independently of the dashboard. Check the phone’s notification permission and sound settings as well. Open to answer takes you to the mapped dashboard. Silence clears the alert on the assigned devices without rejecting the call. Audio and camera access require an active client.
+
+## Room studio and room screen
+
+Use the combined release with both components. In Simson enable browser pickup and map an extension to a Home Assistant user under **Integrations → Home Assistant → Call notifications**. Allow notifications and sounds on each Companion device. The HA host listens for events while the dashboard is closed. A persistent Android alert can be silenced or opened to answer. iOS delivery depends on system notification and Focus settings. A browser session is still required for audio and video.
+
+1. As a Home Assistant administrator add **Simson room studio** to a dashboard and select a mapped line. Select the device nodes and drag them to arrange the diagram.
+2. Choose the outgoing camera from Home Assistant camera entities with WebRTC support. Configure RTSP credentials in the camera integration. Camera audio requires an audio track. Enable video on the mapped line.
+3. Choose the microphone and speaker independently. For SIP audio, choose a different enabled phone. The room rings it on a second call when you choose **Answer in room**. Its hangup ends the room call. When both roles use SIP, select the same phone to share one leg or choose a separate speaker phone. A split setup needs capacity for two additional calls.
+4. For TV video or audio, select a Google Cast media player, an authorized HA screen account and a dashboard and view path. Copy the generated screen card configuration to that view. The screen and answering device need peer connectivity and WebRTC. Allow playback if prompted. No TURN relay is configured on the display hop.
+5. Under Actions, select scripts, automations or configured Home Assistant REST commands for ringing, answered, ended and missed. These run independently of room pickup. Only connect actions safe for incoming callers to trigger. Scripts and REST commands receive call_id, site_id, endpoint_id, extension and state. Select a Simson route directly by its installed automation key name. Each route runs at most once a minute per location. Insert waits totaling up to 30 seconds. A change in call state or mapping cancels remaining steps. The integration starts these actions in order, without waiting for spawned scripts to finish. Keep secrets out of cards. The same step on an endpoint and phase has a five second cooldown. Replay events do not launch actions.
+6. Check setup, save and confirm. On the assigned browser choose **Answer in room**. Standard Answer keeps media on the browser. A functional test is needed to verify codecs, speaker feedback and Cast support.
+
+Room settings live in the HA config entry, keyed by endpoint. Reassigning to a different user clears the saved room. Restore the same registry and account mappings when restoring HA backups. Active calls and signaling do not survive a restart.
