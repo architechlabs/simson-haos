@@ -7,7 +7,7 @@
 //  3. starts the call runtime and loads dashboard controls only when needed.
 // Everything heavy lives in simson-card-core.js (cards) and simson-runtime.js
 // (global call layer). Keep this file small and dependency free.
-const VERSION = "0.1.28";
+const VERSION = "0.1.29";
 void import("./room-cards.js").catch(() => {});
 
 function brandImage(variant = "mark") {

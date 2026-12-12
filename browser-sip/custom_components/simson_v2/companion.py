@@ -67,3 +67,22 @@ async def send_call_notification(hass, target, body):
 async def active_users(hass):
     return {user.id: user for user in await hass.auth.async_get_users()
             if user.is_active and not user.system_generated and HA_ID.fullmatch(user.id)}
+
+
+def directory_devices(hass):
+    """Expose the tracker for the exact push registration, never infer it by name."""
+    from homeassistant.helpers import entity_registry as er
+    registry = er.async_get(hass)
+    users = {}
+    for user, targets in companion_targets(hass).items():
+        phones = []
+        for device, (name, service, entry) in list(targets.items())[:16]:
+            row = {"id": device, "name": name, "notify_service": f"notify.{service}"}
+            entries = er.async_entries_for_config_entry(registry, entry.entry_id)
+            trackers = [entity.entity_id for entity in entries if not entity.disabled_by
+                        and entity.entity_id.startswith("device_tracker.")]
+            if len(trackers) == 1:
+                row["entity_id"] = trackers[0]
+            phones.append(row)
+        users[user] = phones
+    return users

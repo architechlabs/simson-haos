@@ -44,13 +44,24 @@ class ProtocolTest(unittest.TestCase):
             ("ipad", "iPadOS", USER), ("iphone", "iOS", USER), ("android", "Android", OTHER),
             ("unsupported", "Windows", USER), ("push-disabled", "iPadOS", USER),
         ):
-            entries[device] = SimpleNamespace(disabled_by=None, data={
+            entries[device] = SimpleNamespace(disabled_by=None, entry_id=device, data={
                 "os_name": os, "user_id": owner, "device_id": device, "device_name": device,
             })
         hass = SimpleNamespace(data={"mobile_app": {"config_entries": entries}},
                                services=SimpleNamespace(has_service=lambda *_: True))
         with patch.dict(sys.modules, {utility.__name__: utility}):
             target = companion_devices(hass)
+            helpers = ModuleType("homeassistant.helpers")
+            helpers.entity_registry = SimpleNamespace(
+                async_get=lambda h: h,
+                async_entries_for_config_entry=lambda _, eid: [
+                    SimpleNamespace(entity_id=f"device_tracker.{eid}", disabled_by=None),
+                    SimpleNamespace(entity_id="sensor.battery", disabled_by=None)])
+            with patch.dict(sys.modules, {helpers.__name__: helpers}):
+                users = importlib.import_module(f"{PACKAGE}.companion").directory_devices(hass)
+                self.assertEqual(users[OTHER], [{"entity_id": "device_tracker.android",
+                    "name": "android", "id": "android", "notify_service": "notify.mobile_app_android"}])
+                self.assertEqual([item["id"] for item in users[USER]], ["ipad", "iphone"])
         self.assertEqual(set(target[USER]), {"ipad", "iphone"})
         self.assertEqual(set(target[OTHER]), {"android"})
 

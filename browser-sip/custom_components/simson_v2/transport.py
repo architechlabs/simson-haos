@@ -12,7 +12,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 import voluptuous as vol
 
-from .companion import active_users, companion_devices
+from .companion import active_users, companion_devices, directory_devices
 from .people import assigned_phones, mapped_extension, people_directory
 from .protocol import DOMAIN, MAX_ROUTES, dashboard_path, extension, parse_event, uuid_text
 
@@ -89,14 +89,17 @@ async def ws_directory(hass, connection, msg):
     if site is None:
         connection.send_error(msg["id"], "not_found", "Add this location under Simson V2 in Home Assistant first.")
         return
-    devices = companion_devices(hass)
+    devices = directory_devices(hass)
     users = await active_users(hass)
     rows = [
         {"id": identifier, "name": (user.name or "Home Assistant user")[:80],
-         "devices": [{"id": device, "name": name} for device, (name, _) in devices.get(identifier, {}).items()][:16]}
+         "devices": devices.get(identifier, [])}
         for identifier, user in sorted(users.items(), key=lambda item: ((item[1].name or "").casefold(), item[0]))
     ][:128]
-    connection.send_result(msg["id"], {"users": rows, "routes": route_data(site)})
+    connection.send_result(msg["id"], {"users": rows, "routes": route_data(site),
+        "notifications_enabled": site.notifications_enabled,
+        "push_failures": site.notification_counts["delivery_failed"],
+        "push_requests": site.notification_counts["requested"]})
 
 
 @websocket_api.websocket_command({
