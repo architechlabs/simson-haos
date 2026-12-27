@@ -16,7 +16,7 @@ from .const import CONF_DEVICE_LINES, CONF_SELF_SETUP, MAX_LINES_PER_USER, SCOPE
 from .coordinator import SimsonConfigEntry
 
 DEVICE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
-_PATH = re.compile(r"^/(?!/)[A-Za-z0-9_/-]{1,120}$")
+PATH = re.compile(r"^/(?!/)[A-Za-z0-9_/-]{1,120}$")
 _NAME_LENGTH = 60
 _STUN = [{"urls": ["stun:stun.cloudflare.com:3478"]}]
 
@@ -90,7 +90,7 @@ async def async_connect(hass: HomeAssistant, entry: SimsonConfigEntry, user: Use
     before = routes.get(line["endpoint_id"], {})
     keep = before if before.get("user_id") == user.id else {}
     routes[line["endpoint_id"]] = {"extension": line["extension"], "user_id": user.id, "devices": keep.get("devices", []),
-                                   "dashboard_path": path if _PATH.fullmatch(path) else keep.get("dashboard_path", "/lovelace")}
+                                   "dashboard_path": path if PATH.fullmatch(path) else keep.get("dashboard_path", "/lovelace")}
     lines = {**entry.options.get(CONF_DEVICE_LINES, {}), device: {"endpoint_id": line["endpoint_id"], "extension": line["extension"], "user_id": user.id, "name": name}}
     hass.config_entries.async_update_entry(entry, options={**entry.options, "routes": routes, CONF_DEVICE_LINES: lines})
     coordinator = entry.runtime_data.coordinator

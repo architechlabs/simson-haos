@@ -103,6 +103,32 @@ def for_each_phone(entry: SimsonConfigEntry, add: Callable[[list], None], build:
     entry.async_on_unload(coordinator.async_add_listener(add_new))
 
 
+def _for_each(entry: SimsonConfigEntry, add: Callable[[list], None], keys: Callable[[], list[str]], build: Callable[[str], list]) -> None:
+    """Create entities for keys that appear later, such as a person's first device."""
+    known: set[str] = set()
+
+    def add_new() -> None:
+        fresh = []
+        for key in keys():
+            if key not in known:
+                known.add(key)
+                fresh.extend(build(key))
+        if fresh:
+            add(fresh)
+
+    add_new()
+    entry.async_on_unload(entry.runtime_data.coordinator.async_add_listener(add_new))
+
+
+def for_each_person(entry: SimsonConfigEntry, add: Callable[[list], None], build: Callable[[str], list]) -> None:
+    _for_each(entry, add, entry.runtime_data.control.people, build)
+
+
+def for_each_door(entry: SimsonConfigEntry, add: Callable[[list], None], build: Callable[[str], list]) -> None:
+    runtime = entry.runtime_data
+    _for_each(entry, add, lambda: [key for key in runtime.control.door_phones if key in runtime.coordinator.data.extensions], build)
+
+
 class SimsonSetting(SimsonEntity):
     """A choice about calls, kept in the options of the integration."""
 

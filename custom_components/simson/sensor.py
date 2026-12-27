@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 from .coordinator import SimsonConfigEntry, SimsonCoordinator
-from .entity import PhoneEntity, RoomEntity, SimsonEntity, extension_device, workspace_device
+from .entity import PhoneEntity, RoomEntity, SimsonEntity, extension_device, for_each_person, workspace_device
 from .const import CONF_BROWSER_EXTENSION, CONF_BROWSER_TRANSFER_CODE, CONF_SITE_NAME, DEFAULT_BROWSER_EXTENSION
 from .model import Workspace, last_call_time, parse_timestamp
 from .room.manager import Room
@@ -43,6 +43,42 @@ async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry, async
     _add_new()
     entry.async_on_unload(coordinator.async_add_listener(_add_new))
     entry.runtime_data.rooms.on_added(lambda room: async_add_entities([RoomCall(room)]))
+    for_each_person(entry, async_add_entities, lambda user: [PersonPhone(entry, user)])
+
+
+class PersonPhone(SimsonEntity, SensorEntity):
+    """Whether a Home Assistant user can be reached, and what their phone is doing."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["available", "offline", "calling", "ringing", "in_call"]
+    _attr_translation_key = "person_phone"
+    _attr_icon = "mdi:account-box-outline"
+
+    def __init__(self, entry: SimsonConfigEntry, user_id: str) -> None:
+        coordinator = entry.runtime_data.coordinator
+        super().__init__(coordinator)
+        self.user_id = user_id
+        self.control = entry.runtime_data.control
+        self._attr_unique_id = f"{coordinator.tenant_id}:{coordinator.site_id}_{user_id}_person"
+        self._attr_name = f"{self.control.person_name(user_id)} phone"
+        self._attr_device_info = workspace_device(coordinator)
+
+    @property
+    def available(self) -> bool:
+        return super().available and bool(self.control.phones_of(self.user_id))
+
+    @property
+    def native_value(self) -> str:
+        phones = self.control.phones_of(self.user_id)
+        states = {self.coordinator.phone_state(phone.extension) for phone in phones}
+        for state in ("in_call", "ringing", "calling"):
+            if state in states:
+                return state
+        return "offline" if phones and all(phone.online is False for phone in phones) else "available"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"user_id": self.user_id, "extensions": [phone.extension for phone in self.control.phones_of(self.user_id)]}
 
 
 def _registered_extensions(data: Workspace) -> int | None:

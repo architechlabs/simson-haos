@@ -1,0 +1,42 @@
+blueprint:
+  name: "Simson: show the door when it rings"
+  description: >-
+    When the door phone calls, its camera appears on a screen and your speakers or
+    phones are told. Set the camera with the "Set up a door phone" action first.
+  domain: automation
+  source_url: https://github.com/architechlabs/simson-haos/blob/main/blueprints/automation/simson/door_rings.yaml
+  input:
+    door_phone:
+      name: Door phone extension
+      selector:
+        text: {}
+    screen:
+      name: Screen
+      selector:
+        entity:
+          domain: media_player
+    also_do:
+      name: Also do
+      default: []
+      selector:
+        action: {}
+mode: restart
+triggers:
+  - trigger: event
+    event_type: simson_phone_event
+    event_data:
+      event: ringing
+      door_phone: true
+variables:
+  door: !input door_phone
+conditions:
+  - condition: template
+    value_template: "{{ trigger.event.data.calling_extension == door | string and trigger.event.data.camera_entity }}"
+actions:
+  - action: camera.play_stream
+    target:
+      entity_id: "{{ trigger.event.data.camera_entity }}"
+    data:
+      media_player: !input screen
+  - choose: []
+    default: !input also_do

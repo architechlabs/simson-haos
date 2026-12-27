@@ -17,6 +17,7 @@ from .announcer import Announcer
 from .api import SimsonApi
 from .calling import Calls
 from .const import API_BASE, CONF_SITE_ID
+from .control import PhoneControl
 from .coordinator import SimsonConfigEntry, SimsonCoordinator, SimsonRuntime
 from .entity import workspace_details
 from .frontend import async_register_card
@@ -56,7 +57,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry) -> bo
     rooms = RoomManager(hass, entry)
     await rooms.async_load()
     announcer = Announcer(hass, entry, coordinator)
-    entry.runtime_data = SimsonRuntime(coordinator=coordinator, api=api, calls=Calls(coordinator), rooms=rooms, ice=IceServers(entry), announcer=announcer)
+    entry.runtime_data = SimsonRuntime(coordinator=coordinator, api=api, calls=Calls(coordinator), rooms=rooms, ice=IceServers(entry), announcer=announcer,
+                                       control=PhoneControl(coordinator))
     # The location comes first, because phones and rooms are placed below it.
     dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, **workspace_details(coordinator))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

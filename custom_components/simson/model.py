@@ -444,7 +444,7 @@ class RingEvent:
     leg_id: str
     seq: int
     phone: Party
-    caller_kind: str  # phone | line | app
+    caller_kind: str  # phone | line | app | message
     source: Party | None = None  # the calling phone
     line_id: str | None = None
     number: str = ""
@@ -475,8 +475,13 @@ def parse_ring_event(data: Any) -> RingEvent | None:
         value = source.get(key)
         return value if isinstance(value, str) else ""
 
+    caller_kind = text(caller, "kind") or "app"
+    # A message spoken to a phone rings it under the service's own name. It is not a caller.
+    if caller_kind == "app" and text(caller, "name") == "Simson" and not text(caller, "number"):
+        caller_kind = "message"
+
     return RingEvent(
-        kind=kind, call_id=call_id, leg_id=leg_id, seq=seq, phone=phone, caller_kind=text(caller, "kind") or "app",
+        kind=kind, call_id=call_id, leg_id=leg_id, seq=seq, phone=phone, caller_kind=caller_kind,
         source=_phone(data.get("from")), line_id=text(caller, "line_id") or None, number=text(caller, "number"),
         name=text(caller, "name"), auto_answer=data.get("auto_answer") is True, occurred_at=text(data, "occurred_at") or None,
     )

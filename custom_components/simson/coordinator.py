@@ -23,6 +23,7 @@ from .const import (
     BUS_PHONE_EVENT,
     CONF_CONTACTS,
     CONF_DEFAULT_EXTENSION,
+    CONF_DOOR_PHONES,
     CONF_SCAN_ACTIVE,
     CONF_SCAN_IDLE,
     CONF_SITE_ID,
@@ -63,6 +64,7 @@ from .model import (
 if TYPE_CHECKING:
     from .announcer import Announcer
     from .calling import Calls
+    from .control import PhoneControl
     from .lines import IceServers
     from .room.manager import RoomManager
 
@@ -84,6 +86,7 @@ class SimsonRuntime:
     rooms: "RoomManager"
     ice: "IceServers"
     announcer: "Announcer"
+    control: "PhoneControl"
 
 
 @dataclass
@@ -174,7 +177,7 @@ class SimsonCoordinator(DataUpdateCoordinator[Workspace]):
             if call_id not in calls and time.monotonic() - live.seen > 120:
                 self.live_calls.pop(call_id)
 
-    def _ringing_phones(self) -> list[RingingPhone]:
+    def ringing_now(self) -> list[RingingPhone]:
         now = time.monotonic()
         for leg, phone in list(self.ringing.items()):
             if now - phone.seen > LOST_AFTER[phone.state]:
@@ -183,12 +186,12 @@ class SimsonCoordinator(DataUpdateCoordinator[Workspace]):
 
     @property
     def call_state(self) -> str:
-        phases = {call.phase for call in self.live_calls.values()} | {phone.state for phone in self._ringing_phones()}
+        phases = {call.phase for call in self.live_calls.values()} | {phone.state for phone in self.ringing_now()}
         return "active" if "active" in phases else "ringing" if phases else "idle"
 
     def phone_state(self, extension: str) -> str:
         roles = {call.role(extension) for call in self.live_calls.values()}
-        roles.update("in_call" if phone.state == "active" else "ringing" for phone in self._ringing_phones() if phone.extension == extension)
+        roles.update("in_call" if phone.state == "active" else "ringing" for phone in self.ringing_now() if phone.extension == extension)
         return next((state for state in ("in_call", "ringing", "calling") if state in roles), "idle")
 
     def describe_caller(self, ring: RingEvent) -> dict[str, Any]:
@@ -206,6 +209,7 @@ class SimsonCoordinator(DataUpdateCoordinator[Workspace]):
         fresh = happened is None or datetime.now(timezone.utc) - happened < STALE_RING
         if fresh:
             said = self.describe_caller(ring)
+            door = self.config_entry.options.get(CONF_DOOR_PHONES, {}).get(ring.source.id) if ring.source else None
             payload = {
                 "event": ring.kind, "call_id": ring.call_id, "site_id": self.site_id,
                 "phone_endpoint_id": ring.phone.id, "phone_extension": ring.phone.extension, "phone_name": ring.phone.name,
@@ -213,8 +217,9 @@ class SimsonCoordinator(DataUpdateCoordinator[Workspace]):
                 "calling_extension": ring.source.extension if ring.source else None,
                 "line_id": ring.line_id, "line_name": said["line"] or None, "line_number": said["line_number"] or None,
                 "auto_answer": ring.auto_answer,
+                "door_phone": door is not None, "camera_entity": (door or {}).get("camera") or None,
             }
-            if ring.kind == "ringing":
+            if ring.kind == "ringing" and ring.caller_kind != "message":
                 self.last_callers[ring.phone.id] = payload
             self.hass.bus.async_fire(BUS_PHONE_EVENT, payload)
             for listener in list(self._ring_listeners):

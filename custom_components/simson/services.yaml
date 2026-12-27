@@ -354,3 +354,293 @@ announce:
       selector:
         config_entry:
           integration: simson
+answer_call:
+  fields:
+    phone:
+      example: "1201"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+decline_call:
+  fields:
+    phone:
+      example: "1201"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+silence_phone:
+  fields:
+    phone:
+      example: "1201"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+move_call:
+  fields:
+    to:
+      required: true
+      example: "1202"
+      selector:
+        text:
+    phone:
+      example: "1201"
+      selector:
+        text:
+    answer_automatically:
+      default: false
+      selector:
+        boolean:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+hold_phone:
+  fields:
+    phone:
+      required: true
+      example: "1201"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+resume_phone:
+  fields:
+    phone:
+      required: true
+      example: "1201"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+send_digits:
+  fields:
+    phone:
+      required: true
+      example: "1201"
+      selector:
+        text:
+    digits:
+      required: true
+      example: "9#"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+open_door:
+  fields:
+    phone:
+      example: "1201"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+say:
+  fields:
+    to:
+      required: true
+      example: '["1201", "person.alex"]'
+      selector:
+        text:
+          multiple: true
+    message:
+      required: true
+      example: Dinner is ready
+      selector:
+        template:
+    voice:
+      default: slt
+      selector:
+        select:
+          translation_key: voice
+          options:
+            - slt
+            - kal
+            - awb
+            - rms
+    answer_automatically:
+      default: true
+      selector:
+        boolean:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+clear_stuck_calls:
+  fields:
+    phone:
+      example: "1201"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+call_user:
+  fields:
+    user:
+      required: true
+      example: "person.alex"
+      selector:
+        text:
+    from_extension:
+      example: "1201"
+      selector:
+        text:
+    video:
+      default: false
+      selector:
+        boolean:
+    timeout:
+      default: 30
+      selector:
+        number:
+          min: 10
+          max: 60
+          unit_of_measurement: s
+    answer_automatically:
+      default: false
+      selector:
+        boolean:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+set_user_notification:
+  fields:
+    user:
+      required: true
+      example: "person.alex"
+      selector:
+        text:
+    devices:
+      example: '["notify.mobile_app_pixel"]'
+      selector:
+        text:
+          multiple: true
+    dashboard_path:
+      example: "/lovelace/calls"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+test_user_notification:
+  fields:
+    user:
+      required: true
+      example: "person.alex"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+set_door_phone:
+  fields:
+    phone:
+      required: true
+      example: "1201"
+      selector:
+        text:
+    camera:
+      selector:
+        entity:
+          domain: camera
+    open_code:
+      example: "9#"
+      selector:
+        text:
+    remove:
+      default: false
+      selector:
+        boolean:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+configure_room:
+  fields:
+    room:
+      example: "Living room"
+      selector:
+        text:
+    name:
+      example: "Kitchen"
+      selector:
+        text:
+    camera:
+      selector:
+        entity:
+          domain: camera
+    microphone:
+      example: "camera"
+      selector:
+        text:
+    speaker:
+      example: "media_player.kitchen"
+      selector:
+        text:
+    screen:
+      example: "media_player.tv"
+      selector:
+        text:
+    to:
+      example: "1201"
+      selector:
+        text:
+    video:
+      selector:
+        boolean:
+    auto_answer:
+      selector:
+        boolean:
+    ring_time:
+      selector:
+        number:
+          min: 10
+          max: 60
+          unit_of_measurement: s
+    allowed:
+      example: '["1201"]'
+      selector:
+        text:
+          multiple: true
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+remove_room:
+  fields:
+    room:
+      required: true
+      example: "Kitchen"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+get_rooms:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson

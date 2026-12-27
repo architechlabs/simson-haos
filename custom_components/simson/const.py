@@ -43,6 +43,8 @@ MAX_CALL_DELAY = 300
 CONF_DEVICE_LINES = "device_lines"
 CONF_SELF_SETUP = "self_setup"
 MAX_LINES_PER_USER = 8
+# Phones at a door: the camera that shows it and the key tones that open it.
+CONF_DOOR_PHONES = "door_phones"
 # Numbers the user has named, one "number = name" per line.
 CONF_CONTACTS = "contacts"
 # The allow list each phone had before do not disturb replaced it.

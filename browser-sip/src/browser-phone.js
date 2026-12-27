@@ -49,6 +49,21 @@ export function iceGrace(sdp, iceServers) {
   return relay && !/ typ relay(?=\s|$)/m.test(sdp) ? 700 : 100;
 }
 
+// The voice server asks a phone to pick up by itself, after this many seconds,
+// when the phone's rules or an allowed person say so. null means ring as usual.
+export function answerDelay(request) {
+  const found = /;\s*answer-after\s*=\s*(\d{1,2})\s*(?:;|$)/i.exec(request?.getHeader?.("Call-Info") ?? "");
+  return found ? Number(found[1]) : null;
+}
+
+// "Pick up now" for a call that already rings arrives as NOTIFY with Event: talk.
+export function asksToTalk(message, callId) {
+  if (!callId || typeof message !== "string" || !message.startsWith("NOTIFY ")) return false;
+  const head = message.split("\r\n\r\n", 1)[0];
+  const header = (names) => new RegExp(`^(?:${names})[ \\t]*:[ \\t]*(.*)$`, "im").exec(head)?.[1]?.trim();
+  return /^talk(?:;|$)/i.test(header("Event|o") ?? "") && header("Call-ID|i") === callId;
+}
+
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 class MediaRouteUnavailable extends Error {
@@ -315,6 +330,7 @@ export class BrowserPhone {
       },
     });
     this.ua = ua;
+    this.listenForAnswer(ua.transport);
     const current = () => !this.closed && this.ua === ua;
     const registerer = new PhoneRegisterer(ua, {
       onAccept: () => { if (current()) this.registrationAccepted(); },
@@ -501,6 +517,20 @@ export class BrowserPhone {
     const peer = invitation.remoteIdentity.uri.user ?? "";
     const video = supportsVideo(invitation.body) && browserHasH264();
     this.bind(invitation, "incoming", peer, video, mediaOptions(video, false), invitation.remoteIdentity.displayName);
+    const delay = answerDelay(invitation.request);
+    // The camera stays off: nobody at this screen chose to be seen.
+    if (delay !== null) setTimeout(() => { if (this.call?.session === invitation) void this.answer(false); }, delay * 1_000);
+  }
+
+  // Read the notice from the connection, where it is visible while a call still
+  // rings, then let the SIP stack handle the message as usual.
+  listenForAnswer(transport) {
+    if (!transport) return;
+    const handle = transport.onMessage;
+    transport.onMessage = (message) => {
+      handle?.call(transport, message);
+      if (asksToTalk(message, this.call?.session?.request?.callId)) void this.answer(false);
+    };
   }
 
   async dial(number, video, camera) {

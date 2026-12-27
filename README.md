@@ -140,8 +140,6 @@ data:
   volume: 50
 ```
 
-`simson.release_phone` hangs up every call of one phone.
-
 ## Trigger on a ringing phone
 
 Every phone has a **Ringing** event entity. The `simson_phone_event` bus event fires
@@ -160,6 +158,72 @@ action:
 
 It carries `caller_name`, `caller_number`, `caller_type`, `calling_extension`,
 `line_name`, `line_number`, `phone_name`, `phone_extension`, `auto_answer` and `call_id`.
+
+## Act on a call
+
+Every action works from any automation or script. Where `phone` is optional, leave
+it out and Home Assistant picks the phone that is ringing; when more than one could
+be meant it asks you to say which.
+
+| Action | What it does |
+|---|---|
+| `simson.answer_call` | The ringing phone picks up by itself |
+| `simson.decline_call` | Ends the ringing call for the caller |
+| `simson.silence_phone` | Stops one phone ringing, the others go on |
+| `simson.move_call` | Sends a caller who is still waiting to another phone or person |
+| `simson.hold_phone`, `simson.resume_phone` | Holds and resumes the call on a phone |
+| `simson.send_digits` | Presses keys during a call |
+| `simson.open_door` | Sends a door phone its open code |
+| `simson.say` | Phones pick up and speak your message |
+| `simson.call_user` | Calls a person on their own phone or tablet |
+| `simson.release_phone`, `simson.clear_stuck_calls` | Ends everything on a phone, a line or the whole location |
+| `simson.configure_room`, `simson.remove_room`, `simson.get_rooms` | Manage rooms (administrators) |
+| `simson.set_user_notification`, `simson.test_user_notification` | Which of a person's devices are told about calls |
+
+```yaml
+# Someone rings the gate while the TV is on: move them to the living room phone.
+action: simson.move_call
+data:
+  to: "1202"
+  answer_automatically: true
+```
+
+```yaml
+action: simson.say
+data:
+  to: ["1201", person.alex]
+  message: "Dinner is ready, {{ states('sensor.who_cooked') }} made it"
+```
+
+A moved call has to be one that is still ringing; a call already in conversation
+stays where it is. A message is spoken by the Simson voice service, so it needs no
+speaker or text-to-speech in Home Assistant.
+
+**Phones** get **Answer**, **Decline** and **Say a message** on their device page.
+**Silence**, **Hold** and **Resume** are there too; enable them if you want them.
+**People** with a Simson device get a **Call** button and a phone status.
+
+### Door phones
+
+Tell Home Assistant which phone is at the door, once:
+
+```yaml
+action: simson.set_door_phone
+data:
+  phone: "1300"
+  camera: camera.gate
+  open_code: "9#"
+```
+
+It then has an **Open door** button during calls, and its ringing events carry
+`door_phone` and `camera_entity`.
+
+### Ready-made automations
+
+In **Settings → Automations → Blueprints → Import blueprint**, paste the address of a file in
+[`blueprints/automation/simson`](blueprints/automation/simson): call someone when a
+sensor trips, show the door on a TV when it rings, or run your own actions when a
+room's call starts and ends.
 
 ## If something does not work
 
@@ -243,7 +307,7 @@ The connection shows these scopes on the consent screen:
 |---|---|
 | `workspace.read` | See locations, phones and who is online |
 | `calls.read` | Read call history and active calls |
-| `calls.control` | Start and end calls, and set how phones answer |
+| `calls.control` | Start, answer, decline, move and end calls, speak messages, and set how phones answer |
 | `automations.run` | List and run saved call presets |
 | `events.read` | Receive live call events, including which phones ring and who is calling |
 | `phones.connect` | Give this home's devices and rooms their own extension |

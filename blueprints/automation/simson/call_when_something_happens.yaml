@@ -1,0 +1,55 @@
+blueprint:
+  name: "Simson: call when something happens"
+  description: >-
+    A button, sensor or switch rings a phone or outside number, for example an
+    SOS button or a gate sensor. A pause after each call stops repeats.
+  domain: automation
+  source_url: https://github.com/architechlabs/simson-haos/blob/main/blueprints/automation/simson/call_when_something_happens.yaml
+  input:
+    trigger_entity:
+      name: What triggers the call
+      selector:
+        entity: {}
+    trigger_state:
+      name: When it becomes
+      default: "on"
+      selector:
+        text: {}
+    to:
+      name: Who to call
+      description: Extension or outside number.
+      selector:
+        text: {}
+    from_extension:
+      name: From phone
+      description: The phone that rings first, or the door phone or intercom that is calling.
+      selector:
+        text: {}
+    answer_automatically:
+      name: Pick up by itself
+      default: none
+      selector:
+        select:
+          options: [none, caller, called, both]
+    pause:
+      name: Wait before the next call
+      default: 60
+      selector:
+        number:
+          min: 0
+          max: 3600
+          unit_of_measurement: s
+mode: single
+max_exceeded: silent
+triggers:
+  - trigger: state
+    entity_id: !input trigger_entity
+    to: !input trigger_state
+actions:
+  - action: simson.call_number
+    data:
+      number: !input to
+      from_extension: !input from_extension
+      answer_automatically: !input answer_automatically
+  - delay:
+      seconds: !input pause

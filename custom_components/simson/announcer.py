@@ -61,6 +61,8 @@ class Announcer:
 
     @callback
     def _on_ring(self, ring: RingEvent) -> None:
+        if ring.caller_kind == "message":
+            return
         for notice in self._book.add(ring):
             self._consider(notice, self._book.phone_ids(ring.call_id), self._book.phones(ring.call_id))
         if ring.kind in ("ended", "missed") and self._book.idle(ring.call_id):

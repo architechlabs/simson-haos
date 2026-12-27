@@ -23,6 +23,9 @@ class Simson:
         self.revision = {HALL: 3, GATE: 3}
         self.sent: list[tuple] = []
         self.calls: list[dict] = []
+        self.commands: list[tuple] = []
+        self.refusals: dict[str, str] = {}
+        self.slow = False
         self.queue: asyncio.Queue = asyncio.Queue()
         self.seq = 1
 
@@ -71,6 +74,19 @@ class Simson:
                 server.answering[endpoint] = rules
                 server.revision[endpoint] += 1
                 return {"id": endpoint}
+
+            async def phone_command(self, tenant, site, endpoint, request):
+                server.commands.append((endpoint, request))
+                if server.slow:
+                    return {"id": "command", "action": request["action"], "state": "pending"}
+                return self._outcome(request["action"])
+
+            async def phone_command_status(self, tenant, site, command):
+                return self._outcome(server.commands[-1][1]["action"])
+
+            def _outcome(self, action):
+                reason = server.refusals.get(action)
+                return {"id": "command", "action": action, "state": "failed" if reason else "done", **({"reason": reason} if reason else {})}
 
             async def start_call(self, tenant, site, node, source, target, **options):
                 server.calls.append({"source": source, "target": target, **options})
@@ -166,7 +182,8 @@ async def home(tmp_path, monkeypatch):
         return found
 
     yield type("Home", (), {"hass": hass, "entry": entry, "server": server, "coordinator": coordinator, "entity": staticmethod(entity),
-                            "spoken": spoken, "volumes": volumes, "runtime": entry.runtime_data})
+                            "spoken": spoken, "volumes": volumes, "runtime": entry.runtime_data,
+                            "entities": staticmethod(lambda platform: list(entities.get(platform, [])))})
     await coordinator.streamer.stop()
     await coordinator.async_shutdown()
 

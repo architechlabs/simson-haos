@@ -9,7 +9,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import SimsonError
 from .coordinator import SimsonConfigEntry, SimsonCoordinator
-from .entity import PhoneSetting, RoomEntity, SimsonEntity, SimsonSetting, extension_device, for_each_phone, workspace_device
+from .entity import (PhoneEntity, PhoneSetting, RoomEntity, SimsonEntity, SimsonSetting, extension_device, for_each_door,
+                     for_each_person, for_each_phone, workspace_device)
 from .resolve import ResolveError, default_caller, find_automation, plan_call, runnable
 from .room.manager import Room
 
@@ -34,7 +35,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry, async
             async_add_entities(fresh)
 
     async_add_entities([SimsonCallNumber(entry), SimsonEndCalls(entry)])
-    for_each_phone(entry, async_add_entities, lambda phone: [PhoneCallSpeaker(entry, phone), PhoneHangUp(entry, phone)])
+    for_each_phone(entry, async_add_entities, lambda phone: [PhoneCallSpeaker(entry, phone), PhoneHangUp(entry, phone),
+                                                             *(PhoneAction(entry, phone, action) for action in _ACTIONS)])
+    for_each_person(entry, async_add_entities, lambda user: [CallPerson(entry, user)])
+    for_each_door(entry, async_add_entities, lambda phone: [OpenDoor(entry, phone)])
     entry.runtime_data.rooms.on_added(lambda room: async_add_entities([
         RoomButton(room, "start", "mdi:phone"), RoomButton(room, "answer", "mdi:phone-incoming"), RoomButton(room, "end", "mdi:phone-hangup")]))
     _add_new()
@@ -159,3 +163,73 @@ class PhoneHangUp(PhoneSetting, ButtonEntity):
 
     async def async_press(self) -> None:
         await self.calls.release_phone(self.phone.extension)
+        await self.coordinator.config_entry.runtime_data.control.release(self.phone)
+
+
+# action -> (icon, the phone states in which it can be pressed, shown without being enabled first)
+_ACTIONS = {
+    "answer": ("mdi:phone-incoming", ("ringing",), True),
+    "decline": ("mdi:phone-remove", ("ringing",), True),
+    "silence": ("mdi:bell-off-outline", ("ringing",), False),
+    "hold": ("mdi:pause-circle-outline", ("in_call",), False),
+    "resume": ("mdi:play-circle-outline", ("in_call",), False),
+}
+
+
+class PhoneAction(PhoneEntity, ButtonEntity):
+    """Answer, decline, silence, hold or resume this phone while it can be done."""
+
+    def __init__(self, entry: SimsonConfigEntry, extension_id: str, action: str) -> None:
+        super().__init__(entry.runtime_data.coordinator, extension_id, action)
+        self.action = action
+        self.control = entry.runtime_data.control
+        self._attr_icon, self._states, self._attr_entity_registry_enabled_default = _ACTIONS[action]
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.phone_state(self.phone.extension) in self._states
+
+    async def async_press(self) -> None:
+        await self.control.run(self.phone, self.action)
+
+
+class CallPerson(SimsonEntity, ButtonEntity):
+    """Calls a Home Assistant user on their own phone or tablet."""
+
+    _attr_icon = "mdi:account-voice"
+
+    def __init__(self, entry: SimsonConfigEntry, user_id: str) -> None:
+        coordinator = entry.runtime_data.coordinator
+        super().__init__(coordinator)
+        self.user_id = user_id
+        self.control = entry.runtime_data.control
+        self.calls = entry.runtime_data.calls
+        self._attr_unique_id = f"{coordinator.tenant_id}:{coordinator.site_id}_{user_id}_call_user"
+        self._attr_name = f"Call {self.control.person_name(user_id)}"
+        self._attr_device_info = workspace_device(coordinator)
+
+    @property
+    def available(self) -> bool:
+        return super().available and bool(self.control.phones_of(self.user_id))
+
+    async def async_press(self) -> None:
+        await self.calls.place(self.control.persons_phone(self.user_id).extension, delay=0)
+
+
+class OpenDoor(PhoneEntity, ButtonEntity):
+    """Sends the door phone its open code, during a call with it."""
+
+    _attr_icon = "mdi:door-open"
+
+    def __init__(self, entry: SimsonConfigEntry, extension_id: str) -> None:
+        super().__init__(entry.runtime_data.coordinator, extension_id, "open_door")
+        self.control = entry.runtime_data.control
+
+    @property
+    def available(self) -> bool:
+        return (super().available and bool(self.control.door_phones.get(self.extension_id, {}).get("open_code"))
+                and self.coordinator.phone_state(self.phone.extension) == "in_call")
+
+    async def async_press(self) -> None:
+        await self.hass.services.async_call("simson", "open_door", {"phone": self.phone.extension,
+                                            "config_entry_id": self.coordinator.config_entry.entry_id}, blocking=True)

@@ -10,6 +10,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
 from . import answering
+from .actions import async_register_actions, room_settings
 from .api import SimsonError
 from .calling import explain
 from .const import (
@@ -187,13 +188,8 @@ async def async_register_services(hass: HomeAssistant) -> None:
         return {"ended": await _entry(hass, service.data).runtime_data.calls.end_all()}
 
     def room_choices(data: dict[str, Any]) -> dict[str, Any]:
-        """Service words to room settings. A bare extension means that phone."""
-        names = {"camera": "camera", "microphone": "microphone", "speaker": "speaker", "screen": "screen", "video": "send_video", "to": "target", "timeout": "ring_time"}
-        choices = {setting: data[word] for word, setting in names.items() if word in data}
-        for part in ("microphone", "speaker"):
-            if str(choices.get(part, "")).isdigit():
-                choices[part] = f"phone:{choices[part]}"
-        return choices
+        return room_settings(data, {"camera": "camera", "microphone": "microphone", "speaker": "speaker", "screen": "screen",
+                                    "video": "send_video", "to": "target", "timeout": "ring_time"})
 
     async def start_room(service: ServiceCall) -> None:
         rooms = _entry(hass, service.data).runtime_data.rooms
@@ -243,7 +239,9 @@ async def async_register_services(hass: HomeAssistant) -> None:
     async def release_phone(service: ServiceCall) -> dict[str, Any]:
         runtime = _entry(hass, service.data).runtime_data
         phone = _phone(runtime.coordinator.data, service.data["phone"])
-        return {"ended": await runtime.calls.release_phone(phone.extension)}
+        ended = await runtime.calls.release_phone(phone.extension)
+        # Also clear what the call list does not know about, such as a phone still ringing.
+        return {"ended": ended, "released": await runtime.control.release(phone)}
 
     async def announce(service: ServiceCall) -> None:
         """Say something now, with the same speakers and templates as call announcements."""
@@ -255,6 +253,7 @@ async def async_register_services(hass: HomeAssistant) -> None:
         await announcer.say(data["speakers"], message, engine=data.get("tts_engine"), language=data.get("language"),
                             volume=data.get("volume"), chime=data.get("chime", ""))
 
+    async_register_actions(hass, _entry)
     hass.services.async_register(DOMAIN, SERVICE_RUN_PRESET, run_preset, schema=RUN_PRESET_SCHEMA, supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, SERVICE_SET_ANSWERING, set_answering, schema=SET_ANSWERING_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_RELEASE_PHONE, release_phone, schema=RELEASE_PHONE_SCHEMA, supports_response=SupportsResponse.OPTIONAL)

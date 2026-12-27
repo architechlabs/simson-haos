@@ -1,0 +1,42 @@
+blueprint:
+  name: "Simson: do something around a room call"
+  description: >-
+    Run actions when a room's call connects and again when it ends, for example
+    pause the music and turn the lights up.
+  domain: automation
+  source_url: https://github.com/architechlabs/simson-haos/blob/main/blueprints/automation/simson/room_call_hooks.yaml
+  input:
+    room_call:
+      name: Room call sensor
+      selector:
+        entity:
+          domain: sensor
+          integration: simson
+    on_start:
+      name: When the call connects
+      default: []
+      selector:
+        action: {}
+    on_end:
+      name: When the call ends
+      default: []
+      selector:
+        action: {}
+mode: queued
+max: 4
+triggers:
+  - trigger: state
+    entity_id: !input room_call
+    to: active
+    id: start
+  - trigger: state
+    entity_id: !input room_call
+    from: active
+    id: end
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: start
+        sequence: !input on_start
+    default: !input on_end

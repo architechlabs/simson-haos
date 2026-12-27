@@ -19,13 +19,13 @@ from .model import CallEvent
 _LOGGER = logging.getLogger(__name__)
 
 
-def push_services(hass: HomeAssistant, user_id: str) -> list[str]:
-    """The notify services of the phones and tablets where this user is signed in."""
+def push_targets(hass: HomeAssistant, user_id: str) -> dict[str, str]:
+    """Device id to notify service, for the phones and tablets where this user is signed in."""
     if not hass.data.get("mobile_app", {}).get("config_entries"):
-        return []
+        return {}
     from homeassistant.components.mobile_app.util import get_notify_service, supports_push
 
-    services = []
+    services: dict[str, str] = {}
     for webhook, entry in hass.data["mobile_app"]["config_entries"].items():
         try:
             if entry.disabled_by or entry.data.get("user_id") != user_id or not supports_push(hass, webhook):
@@ -34,8 +34,13 @@ def push_services(hass: HomeAssistant, user_id: str) -> list[str]:
         except (AttributeError, KeyError, TypeError):
             continue
         if service and hass.services.has_service("notify", service):
-            services.append(service)
+            services[str(entry.data.get("device_id") or webhook)] = service
     return services
+
+
+def push_services(hass: HomeAssistant, user_id: str, devices: list[str] | None = None) -> list[str]:
+    """The notify services to use: the chosen devices, or all of the user's."""
+    return [service for device, service in push_targets(hass, user_id).items() if not devices or device in devices]
 
 
 class CallAlerts:
@@ -60,7 +65,7 @@ class CallAlerts:
         path = f"{route.get('dashboard_path', '/lovelace')}?" + urlencode(
             {"simson_site": self._entry.data["site_id"], "simson_extension": number, "simson_call": call})
         caller = event.caller["name"] or event.caller["extension"] if event.caller else "Simson"
-        self._sent[call] = push_services(self._hass, line["user_id"])
+        self._sent[call] = push_services(self._hass, line["user_id"], route.get("devices") if route.get("user_id") == line["user_id"] else None)
         while len(self._sent) > 32:
             self._sent.pop(next(iter(self._sent)))
         for service in self._sent[call]:

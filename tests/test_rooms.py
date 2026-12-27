@@ -141,7 +141,7 @@ async def test_the_owner_is_alerted_and_the_alert_is_cleared(monkeypatch):
     async def deliver(domain, service, body, blocking):
         sent.append((service, body))
 
-    monkeypatch.setattr("custom_components.simson.alerts.push_services", lambda hass, user: [f"mobile_{user}"])
+    monkeypatch.setattr("custom_components.simson.alerts.push_services", lambda hass, user, devices=None: [f"mobile_{user}"])
     entry = _entry({"device_lines": {DEVICE: {"extension": "2005", "endpoint_id": "e1", "user_id": "anna"}}, "routes": {"e1": {"dashboard_path": "/lovelace/home"}}})
     entry.async_create_background_task = lambda hass, work, name: asyncio.ensure_future(work)
     alerts = CallAlerts(SimpleNamespace(services=SimpleNamespace(async_call=deliver)), entry)

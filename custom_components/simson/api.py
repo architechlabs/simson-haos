@@ -187,6 +187,15 @@ class SimsonApi:
     async def release_line(self, tenant: str, site: str, device: str) -> dict:
         return await self._request("DELETE", f"/v1/tenants/{tenant}/sites/{site}/home-assistant-lines/{device}")
 
+    # ---- acting on phones ---------------------------------------------------
+
+    async def phone_command(self, tenant: str, site: str, endpoint: str, request: dict) -> dict:
+        """Answer, decline, move, speak or release. The answer says whether it was done."""
+        return await self._request("POST", f"/v1/tenants/{tenant}/sites/{site}/sip-endpoints/{endpoint}/commands", body=request)
+
+    async def phone_command_status(self, tenant: str, site: str, command: str) -> dict:
+        return await self._request("GET", f"/v1/tenants/{tenant}/sites/{site}/phone-commands/{command}")
+
     # ---- calls ------------------------------------------------------------
 
     async def start_call(self, tenant: str, site: str, node: str, source: str, target: str, *, timeout: int = 30, video: bool = False,

@@ -117,6 +117,16 @@
       },
       "phone_last_caller": {
         "name": "Last caller"
+      },
+      "person_phone": {
+        "name": "Phone",
+        "state": {
+          "available": "Available",
+          "offline": "Offline",
+          "calling": "Calling",
+          "ringing": "Ringing",
+          "in_call": "In a call"
+        }
       }
     },
     "event": {
@@ -174,6 +184,24 @@
       },
       "phone_hang_up": {
         "name": "Hang up"
+      },
+      "phone_answer": {
+        "name": "Answer"
+      },
+      "phone_decline": {
+        "name": "Decline"
+      },
+      "phone_silence": {
+        "name": "Silence"
+      },
+      "phone_hold": {
+        "name": "Hold"
+      },
+      "phone_resume": {
+        "name": "Resume"
+      },
+      "phone_open_door": {
+        "name": "Open door"
       }
     },
     "select": {
@@ -225,6 +253,9 @@
     "text": {
       "call_target": {
         "name": "Number to call"
+      },
+      "phone_say": {
+        "name": "Say a message"
       }
     },
     "switch": {
@@ -624,6 +655,340 @@
           "description": "Only needed when more than one Simson location is set up."
         }
       }
+    },
+    "answer_call": {
+      "name": "Answer a ringing phone",
+      "description": "The ringing phone picks up by itself.",
+      "fields": {
+        "phone": {
+          "name": "Phone",
+          "description": "Extension or name. Leave empty when only one call is ringing."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "decline_call": {
+      "name": "Decline a ringing call",
+      "description": "Ends the call for the caller.",
+      "fields": {
+        "phone": {
+          "name": "Phone",
+          "description": "Extension or name. Leave empty when only one call is ringing."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "silence_phone": {
+      "name": "Stop one phone ringing",
+      "description": "The others keep ringing.",
+      "fields": {
+        "phone": {
+          "name": "Phone",
+          "description": "Extension or name. Leave empty when only one call is ringing."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "move_call": {
+      "name": "Send a ringing caller elsewhere",
+      "description": "Moves a caller who is still waiting to another phone.",
+      "fields": {
+        "phone": {
+          "name": "Phone",
+          "description": "Extension or name. Leave empty when only one call is ringing."
+        },
+        "to": {
+          "name": "Send to",
+          "description": "Extension, name or person that should ring instead."
+        },
+        "answer_automatically": {
+          "name": "Pick up by itself",
+          "description": "Ask the new phone to answer at once."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "hold_phone": {
+      "name": "Hold a call",
+      "description": "Puts the call on this phone on hold.",
+      "fields": {
+        "phone": {
+          "name": "Phone",
+          "description": "Extension or name of the phone."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "resume_phone": {
+      "name": "Resume a held call",
+      "description": "Takes the call on this phone off hold.",
+      "fields": {
+        "phone": {
+          "name": "Phone",
+          "description": "Extension or name of the phone."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "send_digits": {
+      "name": "Send key tones",
+      "description": "Presses keys on a phone that is in a call, for example to operate a door.",
+      "fields": {
+        "phone": {
+          "name": "Phone or line",
+          "description": "Extension or name of a phone or gateway line."
+        },
+        "digits": {
+          "name": "Keys",
+          "description": "Digits, * and #. w waits half a second."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "open_door": {
+      "name": "Open the door",
+      "description": "Sends the door phone its open code during a call with it.",
+      "fields": {
+        "phone": {
+          "name": "Door phone",
+          "description": "Leave empty when there is only one."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "say": {
+      "name": "Speak a message on phones",
+      "description": "The phone picks up and says your message, or hears it during a call.",
+      "fields": {
+        "to": {
+          "name": "To",
+          "description": "Extensions, phone names or people."
+        },
+        "message": {
+          "name": "Message",
+          "description": "What to say. Templates work."
+        },
+        "voice": {
+          "name": "Voice",
+          "description": "Which voice speaks."
+        },
+        "answer_automatically": {
+          "name": "Pick up by itself",
+          "description": "Ask the phone to answer at once."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "clear_stuck_calls": {
+      "name": "Clear stuck calls",
+      "description": "Ends everything on a phone or line, even what the call list no longer shows. Without a phone, ends every call at the location.",
+      "fields": {
+        "phone": {
+          "name": "Phone or line",
+          "description": "Leave empty to clear the whole location."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "call_user": {
+      "name": "Call a person",
+      "description": "Rings the phone or tablet of a Home Assistant user.",
+      "fields": {
+        "user": {
+          "name": "Person",
+          "description": "A person entity, or the name of a Home Assistant user."
+        },
+        "from_extension": {
+          "name": "From phone",
+          "description": "The phone that rings first. Leave empty for the default phone."
+        },
+        "video": {
+          "name": "Video",
+          "description": "Offer video."
+        },
+        "timeout": {
+          "name": "Ring time",
+          "description": "How long to ring."
+        },
+        "answer_automatically": {
+          "name": "Pick up by itself",
+          "description": "Ask the person's device to answer at once."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "set_user_notification": {
+      "name": "Choose a person's notifications",
+      "description": "Which of their phones are told about calls, and which page opens.",
+      "fields": {
+        "user": {
+          "name": "Person",
+          "description": "A person entity, or the name of a Home Assistant user."
+        },
+        "devices": {
+          "name": "Devices",
+          "description": "Notify actions such as notify.mobile_app_pixel. Leave empty to keep the current choice; an empty list means all."
+        },
+        "dashboard_path": {
+          "name": "Page to open",
+          "description": "For example /lovelace/calls."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "test_user_notification": {
+      "name": "Send a test notification",
+      "description": "Shows the person how a call alert arrives.",
+      "fields": {
+        "user": {
+          "name": "Person",
+          "description": "A person entity, or the name of a Home Assistant user."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "set_door_phone": {
+      "name": "Set up a door phone",
+      "description": "Adds the camera that shows the door and the key tones that open it.",
+      "fields": {
+        "phone": {
+          "name": "Door phone",
+          "description": "Extension or name of the phone at the door."
+        },
+        "camera": {
+          "name": "Camera",
+          "description": "Shown to automations when the door rings."
+        },
+        "open_code": {
+          "name": "Open code",
+          "description": "The keys that open the door, for example 9#."
+        },
+        "remove": {
+          "name": "Remove",
+          "description": "Stop treating this phone as a door phone."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "configure_room": {
+      "name": "Create or change a room",
+      "description": "Makes a camera, microphone, speaker and screen act as one phone.",
+      "fields": {
+        "room": {
+          "name": "Room to change",
+          "description": "Leave empty to create a new room."
+        },
+        "name": {
+          "name": "Name",
+          "description": "Name of the room."
+        },
+        "camera": {
+          "name": "Camera",
+          "description": "What the other side sees."
+        },
+        "microphone": {
+          "name": "Microphone",
+          "description": "none, camera, a camera entity or a phone extension."
+        },
+        "speaker": {
+          "name": "Speaker",
+          "description": "none, screen, a media player or a phone extension."
+        },
+        "screen": {
+          "name": "Screen",
+          "description": "none or a media player."
+        },
+        "to": {
+          "name": "Calls",
+          "description": "Who the room calls."
+        },
+        "video": {
+          "name": "Share the camera",
+          "description": "Send video to the other side."
+        },
+        "auto_answer": {
+          "name": "Answer by itself",
+          "description": "Pick up incoming calls."
+        },
+        "ring_time": {
+          "name": "Ring time",
+          "description": "How long to ring."
+        },
+        "allowed": {
+          "name": "Answers only these",
+          "description": "Extensions that are answered by itself. Empty means everyone."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "remove_room": {
+      "name": "Remove a room",
+      "description": "Removes the room and frees its extension.",
+      "fields": {
+        "room": {
+          "name": "Room",
+          "description": "Name or extension of the room."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "get_rooms": {
+      "name": "Get rooms",
+      "description": "Every room with its devices and state.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
     }
   },
   "options": {
@@ -759,6 +1124,14 @@
         "caller": "The phone that rings first",
         "called": "The phone being called",
         "both": "Both"
+      }
+    },
+    "voice": {
+      "options": {
+        "slt": "Woman",
+        "kal": "Man, simple",
+        "awb": "Man, Scottish",
+        "rms": "Man, American"
       }
     }
   }
