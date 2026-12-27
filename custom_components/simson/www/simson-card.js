@@ -7,8 +7,9 @@
 //  3. starts the call runtime and loads dashboard controls only when needed.
 // Everything heavy lives in simson-card-core.js (cards) and simson-runtime.js
 // (global call layer). Keep this file small and dependency free.
-const VERSION = "0.1.29";
-void import("./room-cards.js").catch(() => {});
+const VERSION = "0.2.0";
+// The first room studio stays available, but no page waits for it.
+(window.requestIdleCallback ?? ((task) => setTimeout(task, 1_500)))(() => { void import("./room-cards.js").catch(() => {}); });
 
 function brandImage(variant = "mark") {
   const image = document.createElement("img");
@@ -35,6 +36,7 @@ const retrying = (name) => {
 };
 const loadCore = retrying("simson-card-core.js");
 const loadRuntime = retrying("simson-runtime.js");
+const loadRooms = retrying("simson-rooms.js");
 
 // ---- window.simson -----------------------------------------------------------
 if (!window.simson) {
@@ -87,6 +89,19 @@ if (!window.simson) {
   window.addEventListener("simson:dashboard_phone", () => manager?.refreshDashboardPhone());
   document.addEventListener("visibilitychange", resumeRuntime);
   warmRuntime();
+  // This browser was a phone before: fetch its files together and connect now,
+  // instead of after Home Assistant, the dashboard and the card.
+  let known = null;
+  try { known = localStorage.getItem("simson.start"); } catch { /* It connects with the card. */ }
+  if (known && window.isSecureContext) {
+    for (const file of [`simson-card-core.js?v=${VERSION}`, "device.js", `browser-sip/simson-call-card.js?v=${VERSION}`, "browser-sip/chunks/browser-phone.js"]) {
+      const link = document.createElement("link");
+      link.rel = "modulepreload";
+      link.href = new URL(file, import.meta.url).href;
+      document.head.append(link);
+    }
+    loadCore().then((core) => core.startEarlyPhone()).catch(() => {});
+  }
 }
 
 // ---- cards ---------------------------------------------------------------------
@@ -144,9 +159,10 @@ class SimsonCard extends HTMLElement {
     clearTimeout(this._timer);
     this._loading = true;
     try {
-      const [{ createCard }] = await Promise.all([loadCore(), window.simson.ready]);
+      const room = this._config.view === "room";
+      const [module] = await Promise.all([room ? loadRooms() : loadCore(), window.simson.ready]);
       if (!this.isConnected || this.closest("[inert]")) return;
-      const impl = createCard(brandImage);
+      const impl = room ? module.createRoomCard(brandImage) : module.createCard(brandImage);
       impl.setConfig(this._config);
       if (this._hass) impl.hass = this._hass;
       this._impl = impl;
@@ -216,6 +232,7 @@ const CARDS = [
   ["simson-browser-phone-card", "browser", "Simson browser phone", "mdi:headset", "Talk and answer on this device over WebRTC."],
   ["simson-phone-controls-card", "controls", "Simson phone controls", "mdi:phone-incoming-outline", "Answer, mute and end calls on this Home Assistant screen."],
   ["simson-video-card", "video", "Simson call video", "mdi:video-outline", "Watch the SIP video feed from a door station or another phone."],
+  ["simson-room-card", "room", "Simson room", "mdi:sofa-outline", "Make one phone out of any camera, microphone, speaker and TV."],
   ["simson-history-card", "history", "Simson call history", "mdi:phone-log", "See recent calls and durations."],
   ["simson-dial-card", "dialer", "Simson dial", "mdi:dialpad", "Dial an extension for an audio or video call."],
 ];

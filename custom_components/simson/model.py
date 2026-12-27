@@ -49,6 +49,17 @@ class CarrierNumber:
 
 
 @dataclass(frozen=True)
+class WhatsAppNumber:
+    """A WhatsApp business number connected to this location."""
+
+    id: str
+    number: str
+    name: str
+    calling_enabled: bool
+    gateway_id: str | None = None  # the line that carries its calls
+
+
+@dataclass(frozen=True)
 class CallInfo:
     id: str
     phase: str
@@ -84,6 +95,8 @@ class Workspace:
     extensions: dict[str, Extension] = field(default_factory=dict)
     automations: dict[str, Automation] = field(default_factory=dict)
     numbers: list[CarrierNumber] = field(default_factory=list)
+    whatsapp: list[WhatsAppNumber] = field(default_factory=list)
+    inbound: dict[str, list[str]] = field(default_factory=dict)  # number -> extensions it rings, in order
     presence_state: str = "unknown"
     media_node_id: str | None = None
     sip: dict[str, Any] | None = None  # server, port, transport, realm: what a phone registers to
@@ -96,8 +109,19 @@ class Workspace:
     outbound_routes: list[dict[str, Any]] = field(default_factory=list)
 
 
-def outbound_routes(snapshot: dict, extensions: dict[str, Extension], numbers: list[CarrierNumber]) -> list[dict[str, Any]]:
-    """Project the outbound policies that already authorize physical and browser SIP calls."""
+def _whatsapp_label(item: WhatsAppNumber) -> str:
+    name = item.name or item.number
+    return name if "whatsapp" in name.casefold() else f"WhatsApp {name}"
+
+
+def outbound_routes(snapshot: dict, extensions: dict[str, Extension], numbers: list[CarrierNumber],
+                    whatsapp: list[WhatsAppNumber] | None = None) -> list[dict[str, Any]]:
+    """Every line that can reach an outside number, with the phones that may use it.
+
+    A line without gateway_id is dialed with its prefix from a phone; Simson
+    cannot start such a call by itself.
+    """
+    by_gateway = {item.gateway_id: item for item in whatsapp or [] if item.gateway_id}
     enabled_nodes = {node["id"] for node in snapshot.get("nodes", []) if node.get("desired_enabled", True)}
     phones = {key: ext for key, ext in extensions.items() if ext.enabled and not ext.gateway and ext.node_id in enabled_nodes}
     routes = []
@@ -109,7 +133,11 @@ def outbound_routes(snapshot: dict, extensions: dict[str, Extension], numbers: l
                 continue
             sources = [phones[key].extension for key in outbound.get("source_ids", []) if key in phones]
             if sources:
-                routes.append({"id": route["id"], "name": gateway.name, "prefix": outbound["access_prefix"], "extensions": sources})
+                linked = by_gateway.get(gateway.id)
+                routes.append({"id": route["id"], "name": _whatsapp_label(linked) if linked else gateway.name,
+                               "prefix": outbound["access_prefix"], "extensions": sources, "kind": "whatsapp" if linked else "trunk",
+                               "number": linked.number if linked else (route.get("inbound") or {}).get("number"),
+                               "gateway_id": gateway.id, "online": gateway.online})
     for number in numbers:
         code = number.airtel_access_code
         if not code:
@@ -122,8 +150,22 @@ def outbound_routes(snapshot: dict, extensions: dict[str, Extension], numbers: l
                               for route in group.get("routes", [])))
         sources = [ext.extension for ext in phones.values() if ext.node_id not in blocked]
         if sources:
-            routes.append({"id": number.id, "name": f"Airtel · {number.number[-4:]}", "prefix": code, "extensions": sources})
+            routes.append({"id": number.id, "name": f"Airtel · {number.number[-4:]}", "prefix": code, "extensions": sources,
+                           "kind": "airtel", "number": number.number, "gateway_id": None, "online": None})
     return sorted(routes, key=lambda route: (route["name"].casefold(), route["prefix"], route["id"]))
+
+
+def inbound_phones(snapshot: dict[str, Any], extensions: dict[str, Extension]) -> dict[str, list[str]]:
+    """Which phones each incoming number rings, in ringing order."""
+    result: dict[str, list[str]] = {}
+    for group in snapshot.get("gateway_route_sets", []):
+        for route in group.get("routes", []):
+            inbound = route.get("inbound") or {}
+            if not route.get("enabled") or not inbound.get("number"):
+                continue
+            targets = [target for stage in inbound.get("stages", []) for target in stage.get("targets", [])]
+            result[inbound["number"]] = list(dict.fromkeys(extensions[target].extension for target in targets if target in extensions))
+    return result
 
 
 def build_extensions(snapshot: dict[str, Any], presence: dict[str, Any]) -> dict[str, Extension]:
@@ -178,6 +220,11 @@ def parse_numbers(items: list[dict[str, Any]]) -> list[CarrierNumber]:
         code = airtel.get("access_code") if airtel.get("gateway_configured") else None
         result.append(CarrierNumber(id=item["id"], number=item["number"], source=item.get("source", ""), airtel_access_code=code))
     return result
+
+
+def parse_whatsapp(payload: dict[str, Any]) -> list[WhatsAppNumber]:
+    return [WhatsAppNumber(id=item["id"], number=item["number"], name=item.get("name") or "", calling_enabled=item.get("calling_enabled") is True,
+                           gateway_id=item.get("gateway_endpoint_id") or None) for item in payload.get("whatsapp") or []]
 
 
 def parse_runtime(presence: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:

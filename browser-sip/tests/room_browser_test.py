@@ -36,7 +36,7 @@ def test_camera_display_and_editor():
             page.get_by_role("button",name="↑ Send Video source",exact=False).click()
             page.get_by_label("Send to caller").select_option("camera.door")
             page.get_by_role("button",name="Save room").click()
-            expect(page.get_by_text("Room saved.",exact=True)).to_be_visible()
+            expect(page.get_by_text("Room saved for extension 203.",exact=True)).to_be_visible()
             assert page.evaluate("saved.camera")=="camera.door"
             page.evaluate("""async () => {
               const canvas=document.createElement("canvas");canvas.width=320;canvas.height=240;

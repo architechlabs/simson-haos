@@ -11,12 +11,15 @@ OAUTH_AUTHORIZE_URL = "https://simson.architechlabs.in/integrations/authorize/"
 OAUTH_TOKEN_URL = f"{API_BASE}/oauth/token"
 CLIENT_ID = "home-assistant"
 
+# Lets Home Assistant make a line for a phone, tablet, browser or room.
+SCOPE_CONNECT = "phones.connect"
 SCOPES = (
     "workspace.read",
     "calls.read",
     "calls.control",
     "automations.run",
     "events.read",
+    SCOPE_CONNECT,
 )
 
 CONF_TENANT_ID = "tenant_id"
@@ -28,6 +31,18 @@ CONF_DEFAULT_EXTENSION = "default_extension"
 CONF_BROWSER_EXTENSION = "browser_extension"
 CONF_BROWSER_TRANSFER_CODE = "browser_transfer_code"
 DEFAULT_BROWSER_EXTENSION = "100"
+# Settings that the entities on the location device change.
+CONF_CALL_TARGET = "call_target"
+CONF_OUTGOING_LINE = "outgoing_line"
+CONF_RING_TIME = "ring_time"
+CONF_CALL_DELAY = "call_delay"
+DEFAULT_RING_TIME = 30
+MAX_RING_TIME = 60
+MAX_CALL_DELAY = 300
+# Lines made on the spot for the devices of Home Assistant users.
+CONF_DEVICE_LINES = "device_lines"
+CONF_SELF_SETUP = "self_setup"
+MAX_LINES_PER_USER = 8
 CONF_SCAN_IDLE = "scan_interval_idle"
 CONF_SCAN_ACTIVE = "scan_interval_active"
 
@@ -56,3 +71,8 @@ SERVICE_GET_EXTENSIONS = "get_extensions"
 SERVICE_GET_NUMBERS = "get_numbers"
 SERVICE_GET_PRESETS = "get_call_presets"
 SERVICE_HANGUP = "hangup"
+SERVICE_HANGUP_ALL = "hangup_all"
+SERVICE_CALL_NUMBER = "call_number"
+SERVICE_START_ROOM = "start_room_call"
+SERVICE_ANSWER_ROOM = "answer_room_call"
+SERVICE_END_ROOM = "end_room_call"

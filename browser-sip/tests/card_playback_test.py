@@ -167,7 +167,7 @@ def test_late_video_plays_while_audio_waits_for_user_interaction(engine):
                     };
                 }""")
                 wait = page.locator("#video-wait")
-                expect(wait).to_have_text("Video packets are arriving, but this browser hasn’t decoded a frame.", timeout=12_000)
+                expect(wait).to_have_text("The picture is arriving in pieces. Waiting for a complete one…", timeout=12_000)
                 play = page.get_by_role("button", name="Play call media")
                 expect(play).to_be_visible()
                 page.evaluate("window.fixture.startVideo()")

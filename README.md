@@ -1,45 +1,93 @@
 # Simson for Home Assistant
 
-Call between the phones at a Simson location, see who is online, react to calls in
-automations and see status for existing phones, all from Home Assistant. There is no add-on to
-install: Home Assistant signs in to Simson with OAuth and talks to the Simson
-cloud directly.
+Make and answer calls from Home Assistant, with video. Turn any camera,
+microphone, speaker and TV in the house into a phone. Use every Simson phone,
+trunk, SIM and WhatsApp number in automations.
 
-## What you get
+Home Assistant signs in to Simson directly. There is no add-on to install.
+
+## Start here
+
+Requires Home Assistant 2025.4 or newer.
+
+1. In HACS add [`architechlabs/simson-haos`](https://github.com/architechlabs/simson-haos) as a custom repository (type: Integration), install **Simson** and restart Home Assistant.
+2. Open **Settings → Devices & services → Add integration → Simson**, sign in and choose your location.
+3. On a dashboard choose **Add card → Simson phone**.
+4. On each phone, tablet or computer that should make calls, open the dashboard and tap **Set up this device**. Allow the microphone, camera and notifications when asked.
+
+That is all. The device has its own extension and connects by itself whenever Home Assistant opens. Open Home Assistant over HTTPS: browsers only allow the microphone and camera on a secure address.
+
+**Updating from 0.1?** An administrator signs in once more: **Settings → Devices & services → Simson**, then follow the sign-in request. Cards and extensions you already use keep working.
+
+## Turn a room into a phone
+
+Add the card **Simson room**. Give the room a name, then choose:
 
 | | |
 |---|---|
-| **Sign in** | One click. Home Assistant opens Simson, you approve exactly what it may do, and it comes back signed in. No passwords or tokens to paste. Tokens refresh themselves and you can revoke the connection from the Simson dashboard at any time. |
-| **Phones** | A `Registered` sensor for every SIP phone and gateway, grouped under one device per location. |
-| **Calls** | `simson.call` rings two phones and connects them. Audio goes phone to phone over the voice service, so there is no browser handshake to wait for. |
-| **Events** | An event entity fires `incoming`, `answered`, `ended` and `missed`. The same events go on the bus as `simson_call_event`. |
-| **Dashboard card** | The Simson phone has its own extension for incoming and outgoing audio or video on this screen. |
-| **Blueprint** | Push a notification on incoming and missed calls. |
+| **They see** | Any camera in Home Assistant, including RTSP cameras and door stations |
+| **They hear** | The camera's microphone, another camera, or a SIP phone in the room |
+| **You see** | This dashboard, or any TV or cast device |
+| **You hear** | The TV, any speaker, or a SIP phone |
 
-## Install
+The card then shows one button that calls the person you chose. A room can also answer by itself, for everyone or only for the phones you pick. Home Assistant carries the call, so it goes on when the dashboard is closed.
 
-Requires Home Assistant 2025.4 or newer. Integration branding in **Devices & services** uses Home Assistant 2026.3 or newer.
+TVs and speakers play a few seconds late. For a real conversation choose a SIP phone for sound, and use the TV for the picture. The picture on a dashboard, including one shown on a TV over HDMI, has hardly any delay.
 
-1. Add [`architechlabs/simson-haos`](https://github.com/architechlabs/simson-haos) to HACS as a custom repository (type: Integration) and install **Simson**.
-2. Restart Home Assistant.
-3. Open **Settings → Devices & services → Add integration → Simson**. Continue to the Simson sign-in page, approve access, then choose the workspace and location.
+### SOS button
 
-If Home Assistant shows an **Add application credentials** form, cancel it. In HACS, update or redownload **Simson 0.1.2** (or newer), restart Home Assistant, and retry from **Add integration**. Simson uses a built-in OAuth client with PKCE.
+[![Import the SOS blueprint](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Farchitechlabs%2Fsimson-haos%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fsimson%2Fsos_room_call.yaml)
 
-If a linked location shows **Failed to set up** with a listener error on 0.1.2, update or redownload **Simson 0.1.3** (or newer) in HACS and restart Home Assistant. The existing location will be loaded with its saved sign-in.
+Choose a button or sensor, a room and who to call. The room calls them one after another until somebody answers.
 
-The card is added automatically. In a dashboard choose **Add card → Simson phone**, or use `type: custom:simson-card`.
+Or build your own. Each choice below applies to this call only, and everything you leave out comes from the room:
 
-## Talk from the dashboard
+```yaml
+action: simson.start_room_call
+data:
+  room: Living room
+  to: "+23051234567"
+  camera: camera.hallway
+  microphone: camera
+  speaker: media_player.kitchen
+  screen: media_player.living_room_tv
+```
+
+## Entities for automations
+
+| Device | What it offers |
+|---|---|
+| **Your location** | Call state, who is calling, number to call, outgoing line, calling phone, ring time and delay, buttons to call and to end calls, call events |
+| **Each phone** | Registered or not, and whether it is in a call |
+| **Each trunk, SIM gateway and WhatsApp line** | Online, its number, calls in progress |
+| **Each room** | Its call, start, answer and end buttons, camera, microphone, speaker, screen, who to call, answer by itself, incoming video as a camera |
+
+```yaml
+action: simson.call_number
+data:
+  number: "+919876543210"
+  line: WhatsApp Reception   # or a trunk or SIM gateway; leave out to choose automatically
+```
+
+## If something does not work
+
+- **No picture for one person.** During the call open **More → Connection details** on their card. It shows whether video arrives and how the device is connected. Networks that block direct connections need the Simson media relay.
+- **"Sign in again".** The connection was made before a new permission existed. An administrator approves it once.
+- **"No free line".** Remove a device you no longer use.
+- **Configuration error on a card from Simson V1.** Remove the old `/simson/www/simson-card.js` entry under **Settings → Dashboards → Resources**.
+
+The rest of this page is for administrators and developers.
+
+## Use an existing extension
 
 1. Choose a dedicated SIP extension at the connected location. The card defaults to **100**. Set **Home Assistant phone extension** in the Simson integration options to use a different enabled extension. Use a distinct extension for each screen that should ring independently.
 2. Enable H.264 for that extension and the video door station if they should exchange SIP video. The location's media runtime needs its secure SIP WebSocket listener enabled.
-3. Open Home Assistant over HTTPS and add **Simson phone**. Enter this device's **SIP extension** and its existing **SIP password**, then choose **Connect**. Use a different extension for each device that should stay connected. The card saves the extension for this Home Assistant account and location in this browser. Use **Change extension** on the card to switch lines. On a trusted device, select **Remember on this browser** to save the password in encrypted browser storage and reconnect after reopening the dashboard. Use **Disconnect and forget** to remove the saved password.
+3. Open Home Assistant over HTTPS and add **Simson phone**. Choose **Use an existing extension instead**. Enter this device's **SIP extension** and its existing **SIP password**, then choose **Connect**. Use a different extension for each device that should stay connected. The card saves the extension for this Home Assistant account and location in this browser. Use **Change extension** on the card to switch lines. On a trusted device, select **Remember on this browser** to save the password in encrypted browser storage and reconnect after reopening the dashboard. Use **Disconnect and forget** to remove the saved password.
 4. Dial the extension shown on the card from a SIP phone at the location to reach the connected screen. From the card, dial an extension or routing code. For an outside number, select the assigned outbound route. For gateway routes, include the browser extension in the route's permitted callers in Simson.
 
 The managed phone uses Cloudflare STUN on UDP port 3478 to discover a public address for browser media. Call signaling and audio go directly to the Simson voice service. A restricted network may require the optional TURN relay.
 
-The card renews its registration and reconnects after network interruptions. Once connected, the phone stays available across Home Assistant dashboards in that tab and shows incoming calls in a popup when the call controls are off screen. Only one tab in the same browser profile can hold the line at a time where Web Locks are available. Select **Use this tab** to move an idle line. Some browsers require **Enable ringing sound** after the dashboard reopens.
+The card renews its registration and reconnects after network interruptions. Once connected, the phone stays available across Home Assistant dashboards in that tab and shows incoming calls in a popup when the call controls are off screen. Only one tab in the same browser profile can hold the line at a time where Web Locks are available. Select **Use this tab** to move an idle line. Some browsers require **Turn on ringing sound** after the dashboard reopens.
 
 ### Call people and receive mobile alerts
 
@@ -52,7 +100,7 @@ The companion exposes a **Call [person]** button for users with one mapped exten
 For transfers on calls started from the card, enter the location’s configured **Transfer shortcode** in Simson’s integration options. The request uses the current SIP call’s keypad signaling. Simson’s configured phone-group policy determines which source and destination extensions may transfer. A card can also use `browser.transfer_code` in its manual profile.
 
 **Video call** can receive H.264 directly from a SIP video door station with the local camera off. RTSP is only needed if you separately want to embed an RTSP-derived camera entity. A secure browser session, compatible H.264 offer, and usable media path are required.
-The card remembers **Share my camera on video calls** for the signed-in user, browser, and line. During a call, the microphone mute and speaker mute controls operate independently. The camera can be turned off or on when the call negotiated video.
+The card remembers **Send my camera on video calls** for the signed-in user, browser, and line. During a call, the microphone mute and speaker mute controls operate independently. The camera can be turned off or on when the call negotiated video.
 
 The dialer, phone controls, and call video cards share the same browser extension in one tab. Use `custom:simson-dialer-card`, `custom:simson-phone-controls-card`, and `custom:simson-video-card` to lay them out independently. With several linked locations, select a location or set the same `config_entry_id` on the cards that should share a session. Saved `custom:simson-relay-card` entries now open the browser phone too. Set `mode: relay` on a card to keep the physical-phone relay.
 
@@ -93,7 +141,7 @@ Per-extension registration sensors expose the device and node IDs, supported cod
 Location sensors also expose registered extension count, outbound route count, and workspace call totals and duration.
 Custom frontend cards can subscribe to the `simson:browser_call` window event.
 It provides the extension, site ID, connection state, call phase, peer, caller label, camera, microphone mute, and speaker mute.
-Provision, enable, and reset extensions from the Simson portal.
+Lines made with **Set up this device** or for a room are managed here. All other extensions are managed in the Simson portal.
 
 ## Permissions
 
@@ -106,6 +154,7 @@ The connection shows these scopes on the consent screen:
 | `calls.control` | Start and end calls |
 | `automations.run` | List and run saved call presets |
 | `events.read` | Receive live call events |
+| `phones.connect` | Give this home's devices and rooms their own extension |
 
 Home Assistant acts as you: it can never do more than your Simson role allows.
 
@@ -145,14 +194,7 @@ waits for the connection first. The default transport rings the two phones and
 connects them, so it needs no browser audio and asks for nothing.
 
 **Cards.** `simson-card` (everything), `simson-dialer-card`, `simson-phones-card`,
-`simson-live-call-card`, `simson-history-card` and `simson-browser-phone-card`. Each can be placed alone.
-
-## Why the card no longer shows "Configuration error"
-
-Simson registers its dashboard resource automatically. If you migrated from V1,
-remove the old `/simson/www/simson-card.js?v=5.9.5` entry under **Settings → Dashboards → Resources**.
-The current card interface and its assets are served from a release-specific URL.
-Cards can retry a failed load in place when the app reconnects or returns to the foreground.
+`simson-live-call-card`, `simson-history-card`, `simson-browser-phone-card` and `simson-room-card`. Each can be placed alone.
 
 ## Development
 

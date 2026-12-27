@@ -34,6 +34,24 @@ function lineKey(config) {
   return JSON.stringify([location.origin, config.registrationRealm ?? config.realm, config.extension]);
 }
 
+// Connect the remembered phone before Home Assistant has loaded. It has no view
+// yet, so the caller confirms the person and then hands it to the first card.
+export function startEarly(config, scope) {
+  const key = JSON.stringify([lineKey(config), scope]);
+  if (!scope || sessions.has(key)) return null;
+  const group = new SessionGroup(config, scope, () => { if (sessions.get(key) === group) sessions.delete(key); });
+  sessions.set(key, group);
+  group.held = group.keepConnected = true;
+  void group.restore();
+  return {
+    group,
+    drop() {
+      group.held = group.keepConnected = false;
+      if (!group.listeners.size) group.releaseWhenIdle();
+    },
+  };
+}
+
 export function joinSession(config, view, listener, scope = "") {
   const key = JSON.stringify([lineKey(config), scope]);
   let group = sessions.get(key);
@@ -50,6 +68,7 @@ export function joinSession(config, view, listener, scope = "") {
   clearTimeout(group.releaseTimer);
   group.listeners.set(listener, { view, keepConnected: config.keepConnected === true });
   group.keepConnected = [...group.listeners.values()].some((participant) => participant.keepConnected);
+  group.held = false;
   group.publish();
   void group.restore();
   return {
@@ -74,6 +93,9 @@ class SessionGroup {
     this.shareCamera = false;
     this.keepConnected = false;
     this.tones = new Set();
+    this.ice = [];
+    this.iceTime = 0;
+    this.freshIce = () => { if (document.visibilityState !== "hidden") this.refreshIce(); };
     if (scope) {
       try { this.shareCamera = globalThis.localStorage?.getItem(cameraPreference(scope)) === "true"; }
       catch { /* Browser storage may be restricted. */ }
@@ -83,7 +105,7 @@ class SessionGroup {
   releaseWhenIdle() {
     clearTimeout(this.releaseTimer);
     this.releaseTimer = setTimeout(() => {
-      if (this.listeners.size) return;
+      if (this.listeners.size || this.held) return;
       if (this.keepConnected && (this.phone || this.connectAttempt)) return;
       this.tabChannel?.close();
       this.disconnect();
@@ -106,6 +128,7 @@ class SessionGroup {
       }) }));
     }
     const phase = snapshot.call?.phase;
+    if (globalThis.document && previous.call?.phase !== phase) this.notify(phase, snapshot.call);
     this.setTone(phase === "incoming" && this.ringEnabled ? "incoming" :
       snapshot.call?.outgoing && (phase === "dialing" || phase === "ringing") && !snapshot.remote?.getAudioTracks?.().some(track => !track.muted) ? "outgoing" : "");
     const participants = [...this.listeners];
@@ -115,6 +138,45 @@ class SessionGroup {
     const media = dashboard.find(([, participant]) => participant.view === "video") ?? primary;
     for (const [listener] of participants) {
       listener(snapshot, { primary: listener === primary?.[0], media: listener === media?.[0], shareCamera: this.shareCamera });
+    }
+  }
+
+  // Home Assistant hands out relay addresses for networks that block direct media.
+  useIce(load) {
+    this.loadIce = load;
+    clearInterval(this.iceTimer);
+    this.iceTimer = setInterval(this.freshIce, 1_200_000);
+    this.iceTimer.unref?.();
+    this.refreshIce();
+  }
+
+  refreshIce() {
+    if (!this.loadIce || this.iceLoading || Date.now() - this.iceTime < 1_200_000) return;
+    this.iceLoading = true;
+    this.loadIce().then(({ ice_servers }) => {
+      if (!Array.isArray(ice_servers)) return;
+      this.ice = ice_servers;
+      this.iceTime = Date.now();
+      this.phone?.setIceServers([...this.ownIce ?? [], ...this.ice]);
+    }).catch(() => {}).finally(() => { this.iceLoading = false; });
+  }
+
+  // A ringing call in a tab nobody looks at deserves more than a sound.
+  notify(phase, call) {
+    if (phase === "incoming" && document.visibilityState === "hidden" && globalThis.Notification?.permission === "granted") {
+      const options = { body: "Incoming call. Open to answer.", tag: "simson-call", requireInteraction: true, icon: new URL("brand/icon.png", import.meta.url).href, data: { url: location.href } };
+      const title = call.callerName || `Extension ${call.peer}`;
+      try {
+        const note = this.note = new Notification(title, options);
+        note.onclick = () => { window.focus(); note.close(); };
+      } catch {
+        // Android shows notifications only through the page's service worker.
+        void navigator.serviceWorker?.ready.then((worker) => worker.showNotification(title, options)).catch(() => {});
+        this.note = { close: () => void navigator.serviceWorker?.ready.then((worker) => worker.getNotifications({ tag: "simson-call" })).then((notes) => notes.forEach((note) => note.close())).catch(() => {}) };
+      }
+    } else if (phase !== "incoming" && this.note) {
+      this.note.close();
+      this.note = null;
     }
   }
 
@@ -135,7 +197,7 @@ class SessionGroup {
     this.restorePending = true;
     try {
       const saved = await loadCredential(this.scope);
-      if (!this.listeners.size || this.stopping || this.phone || this.connectAttempt) return;
+      if (!this.listeners.size && !this.held || this.stopping || this.phone || this.connectAttempt) return;
       this.restoreAttempted = true;
       if (!saved) return;
       this.remembered = true;
@@ -147,6 +209,13 @@ class SessionGroup {
     } finally {
       this.restorePending = false;
     }
+  }
+
+  // A line made a moment ago is saved at once and may be refused for some seconds.
+  connectFresh(password) {
+    if (this.phone || this.connectAttempt || this.stopping) return Promise.resolve();
+    this.enableRing();
+    return this.start(async () => ({ password, iceServers: [], ring: true }), { remember: true, fresh: true });
   }
 
   connect(password, iceServers, ring, remember = false) {
@@ -215,7 +284,7 @@ class SessionGroup {
     if (this.snapshot.connection === "waiting") this.tabChannel?.postMessage("takeover");
   }
 
-  async openPhone(attempt, credential, { remember, restored }) {
+  async openPhone(attempt, credential, { remember, restored, fresh }) {
     let BrowserPhone;
     try {
       ({ BrowserPhone } = await loadPhone());
@@ -231,6 +300,11 @@ class SessionGroup {
     this.connectAttempt = null;
     this.activeAttempt = attempt;
     let pending = remember && this.scope ? credential : null;
+    this.ownIce = credential.iceServers ?? [];
+    if (fresh && pending) {
+      pending = null;
+      this.storageWrite = saveCredential(this.scope, credential).then(() => { this.remembered = true; }).catch(() => {});
+    }
     const phone = new BrowserPhone(this.config, (snapshot) => {
       if (this.phone !== phone) return;
       if (phone.closed) {
@@ -252,7 +326,8 @@ class SessionGroup {
           if (this.phone === phone && !this.stopping) this.report("Connected for now. This browser couldn’t save the SIP login.");
         });
       }
-    }, credential.iceServers, restored);
+    }, [...this.ownIce, ...this.ice], restored, fresh);
+    this.refreshIce();
     this.ringEnabled = Boolean(credential.ring);
     this.phone = phone;
     try {
@@ -264,6 +339,8 @@ class SessionGroup {
 
   async disconnect(forget = false) {
     if (this.stopping) return;
+    clearInterval(this.iceTimer);
+    this.notify("");
     this.stopping = true;
     this.connectAttempt?.controller.abort();
     this.connectAttempt = null;

@@ -1,4 +1,4 @@
-import{e as d}from"./chunk.js";var s=document.createElement("template");s.innerHTML=`
+import{f as d}from"./chunk.js";var s=document.createElement("template");s.innerHTML=`
   <style>
     :host { display: block; color: var(--primary-text-color); }
     .brand-lockup { display: inline-flex; padding: 8px 10px; margin-block-end: 12px; border-radius: 8px; background: #f6f5f1; }

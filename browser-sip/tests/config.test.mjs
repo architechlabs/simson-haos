@@ -120,3 +120,18 @@ test("routes local dial codes and prefixed outside calls without accepting injec
   assert.equal(readConfig({ ...config, gateway_prefix: "*9", contacts }).contacts[0].extension, "*9+15551234567");
   assert.throws(() => readConfig({ ...config, gateway_prefix: "*9", contacts: [{ ...contacts[0], video: true }] }));
 });
+
+test("people type names, extensions, codes and phone numbers in one field", async () => {
+  const { planDial } = await import("../src/config.js");
+  const phones = [{ number: "1201", name: "Front door" }, { number: "57654321", name: "Reception" }];
+  const lines = [{ prefix: "9", name: "Office" }];
+  for (const [typed, routes, kind, number] of [
+    ["", lines, "empty", undefined], ["front DOOR", lines, "inside", "1201"], ["fro", lines, "name", undefined], ["1202", lines, "inside", "1202"],
+    ["*81", lines, "inside", "*81"], ["+91 98765-43210", lines, "outside", "+919876543210"], ["0091 9876543210", lines, "outside", "+919876543210"],
+    ["5765 4329", lines, "outside", "57654329"], ["57654321", lines, "inside", "57654321"], ["5765432", [], "inside", "5765432"],
+  ]) {
+    const plan = planDial(typed, phones, routes);
+    assert.equal(plan.kind, kind, typed);
+    assert.equal(plan.number, number, typed);
+  }
+});

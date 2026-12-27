@@ -151,8 +151,13 @@ class SimsonApi:
     async def presence(self, tenant: str, site: str) -> dict:
         return await self._request("GET", f"/v1/tenants/{tenant}/sites/{site}/presence")
 
-    async def numbers(self, tenant: str, site: str) -> list[dict]:
-        return (await self._request("GET", f"/v1/tenants/{tenant}/sites/{site}/numbers")).get("items", [])
+    async def numbers(self, tenant: str, site: str) -> dict:
+        """Carrier numbers in items, WhatsApp numbers in whatsapp."""
+        return await self._request("GET", f"/v1/tenants/{tenant}/sites/{site}/numbers")
+
+    async def ice_servers(self, tenant: str, site: str) -> dict:
+        """Addresses that let browser media cross strict networks, valid until expires_at."""
+        return await self._request("GET", f"/v1/tenants/{tenant}/sites/{site}/ice-servers")
 
     async def call_dashboard(self, tenant: str, *, after: str | None = None, limit: int | None = None) -> dict:
         query = "&".join(part for part in (f"after={after}" if after else "", f"limit={limit}" if limit else "") if part)
@@ -167,12 +172,25 @@ class SimsonApi:
         body = {"event_id": event, "occurred_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "expected_revision": revision}
         return await self._request("POST", f"/v1/tenants/{tenant}/sites/{site}/nodes/{node}/automations/{automation}/trigger", body=body, key=event)
 
+    # ---- device lines -------------------------------------------------------
+
+    async def connect_line(self, tenant: str, site: str, device: str, name: str, kind: str, public_key: str) -> dict:
+        """Make a line for a device, or give its line a new password. The password comes back sealed to public_key."""
+        return await self._request("PUT", f"/v1/tenants/{tenant}/sites/{site}/home-assistant-lines/{device}",
+                                   body={"name": name, "kind": kind, "public_key": public_key})
+
+    async def release_line(self, tenant: str, site: str, device: str) -> dict:
+        return await self._request("DELETE", f"/v1/tenants/{tenant}/sites/{site}/home-assistant-lines/{device}")
+
     # ---- calls ------------------------------------------------------------
 
-    async def start_call(self, tenant: str, site: str, node: str, source: str, target: str, *, timeout: int = 30, video: bool = False, key: str | None = None) -> dict:
+    async def start_call(self, tenant: str, site: str, node: str, source: str, target: str, *, timeout: int = 30, video: bool = False,
+                         route: str | None = None, number: str | None = None, key: str | None = None) -> dict:
         body: dict[str, Any] = {"site_id": site, "media_node_id": node, "source_endpoint_id": source, "target_endpoint_id": target, "timeout_sec": timeout}
         if video:
             body["video"] = True
+        if route and number:
+            body.update(outbound_gateway_route_id=route, destination_number=number)
         return await self._request("POST", f"/v1/tenants/{tenant}/call-intents", body=body, key=key)
 
     async def call_intent(self, tenant: str, call_id: str) -> dict:

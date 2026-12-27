@@ -1,23 +1,26 @@
-import { dialDestination, outboundRoutes, readConfig } from "./config.js";
-import { browserLine, idleSnapshot, joinSession, preparePhone } from "./session.js";
+import { dialDestination, outboundRoutes, planDial, readConfig } from "./config.js";
+import { browserLine, idleSnapshot, joinSession, preparePhone, startEarly } from "./session.js";
 import { credentialScope } from "./browser-credential.js";
+import { askPermissions, forgetStart } from "../../custom_components/simson/www/device.js";
 import styles from "./call-card.css";
 
 const waitingForVideo = "Waiting for video from the other device…";
 const videoStatus = {
-  unnegotiated: "Audio is connected. This call did not negotiate incoming video.",
-  "no-packets": "Audio is connected. This browser hasn’t received any video packets.",
-  "no-frames": "Video packets are arriving, but this browser hasn’t decoded a frame.",
-  decoded: "Video was decoded. If it stays blank, select Play call media.",
+  unnegotiated: "This call has sound only. For a picture, turn on video for both phones in Simson.",
+  "no-packets": "Sound works, but this network is not letting the picture through. Try other Wi-Fi or mobile data.",
+  "no-frames": "The picture is arriving in pieces. Waiting for a complete one…",
+  decoded: "Tap Play to show the picture.",
 };
+const icon = (name) => `<ha-icon icon="mdi:${name}" aria-hidden="true"></ha-icon>`;
 
 const template = document.createElement("template");
 template.innerHTML = `
   <style>${styles}</style>
   <ha-card>
     <header>
-      <div class="heading"><img class="brand-mark" src="${new URL("brand/icon.png", import.meta.url).href}" alt="" width="36" height="36"><div><h2 id="title"></h2><p id="identity"></p></div></div>
-      <div class="header-actions"><span id="state" class="state" role="status" hidden></span><button id="line-choice" type="button" hidden>Change extension</button></div>
+      <img class="brand-mark" src="${new URL("brand/icon.png", import.meta.url).href}" alt="" width="36" height="36">
+      <div class="heading"><h2 id="title"></h2><p><span id="identity"></span><span id="state" class="state" role="status" hidden></span></p></div>
+      <button id="settings-toggle" class="icon" type="button" aria-label="Phone settings" aria-expanded="false" hidden>${icon("cog-outline")}</button>
     </header>
     <section class="card-preview" id="card-preview" hidden>
       <span class="card-icon"><ha-icon id="view-icon" aria-hidden="true"></ha-icon></span>
@@ -25,9 +28,11 @@ template.innerHTML = `
     </section>
     <section id="live-controls" hidden>
       <p class="notice" id="notice" role="status" hidden></p>
-      <div class="pickup" id="pickup" role="status" hidden><ha-icon icon="mdi:phone-incoming-outline" aria-hidden="true"></ha-icon><div><strong id="pickup-title"></strong><p id="pickup-detail"></p></div></div>
+      <div class="pickup" id="pickup" role="status" hidden>${icon("phone-incoming-outline")}<div><strong id="pickup-title"></strong><p id="pickup-detail"></p></div></div>
+      <div class="ask" id="permissions" hidden><p id="permissions-text"></p><button id="allow" type="button">Allow now</button></div>
       <p class="hint" id="idle-view" hidden></p>
       <button id="take-over" type="button" hidden>Use this tab</button>
+      <button id="setup" class="primary" type="button" hidden>Set up this device</button>
       <form id="login">
         <p class="hint" id="registration-hint"></p>
         <label id="extension-choice" hidden>SIP extension<input id="extension" inputmode="numeric" pattern="[1-9][0-9]{1,7}" maxlength="8" autocomplete="off" required disabled></label>
@@ -40,19 +45,15 @@ template.innerHTML = `
         <label class="choice"><input id="ring" type="checkbox" checked> Ring for incoming calls</label>
         <label class="choice" id="remember-choice" hidden><input id="remember" type="checkbox" aria-describedby="remember-hint"> Remember on this browser</label>
         <p class="hint" id="remember-hint" hidden>Use this on a trusted device to reconnect without re-entering your SIP password.</p>
-        <button class="primary" type="submit"><ha-icon icon="mdi:phone-check-outline"></ha-icon><span id="connect-label">Connect</span></button>
+        <button class="primary" type="submit">${icon("phone-check-outline")}<span id="connect-label">Connect</span></button>
       </form>
       <form id="dial" hidden>
-        <div class="dial-fields">
-          <label>Call through<select id="dial-mode">
-            <option value="auto">Simson extension or dial code</option><option id="outside-mode" value="outside">Outside number</option>
-          </select></label>
-          <label id="route-choice" hidden>Outbound route<select id="outbound-route"></select></label>
-          <label class="destination"><span id="dial-label">Extension or dial code</span><input id="number" inputmode="tel" maxlength="18" required autocomplete="off" list="destinations" placeholder="e.g. 1002"><datalist id="destinations"></datalist></label>
-        </div>
-        <div class="actions">
-          <button class="primary" type="submit"><ha-icon icon="mdi:phone"></ha-icon>Audio call</button>
-          <button id="video" type="button"><ha-icon icon="mdi:video-outline"></ha-icon>Video call</button>
+        <input id="number" aria-label="Name or number" maxlength="60" autocomplete="off" enterkeyhint="go" placeholder="Name or number">
+        <label id="route-choice" hidden>Call with<select id="outbound-route"></select></label>
+        <p class="hint" id="route-hint" hidden></p>
+        <div class="actions" id="actions" hidden>
+          <button class="primary" type="submit" aria-label="Audio call">${icon("phone")}Call</button>
+          <button id="video" type="button" aria-label="Video call">${icon("video-outline")}Video</button>
         </div>
       </form>
       <details id="people" hidden>
@@ -62,14 +63,13 @@ template.innerHTML = `
         <button id="people-refresh" type="button">Refresh people</button>
       </details>
       <div id="directory">
-        <h3 id="contacts-title">Contacts</h3>
-        <div class="directory" id="contacts" aria-label="Contacts"></div>
-        <p class="hint" id="no-contacts">Add contacts in the card configuration.</p>
+        <ul class="contacts" id="contacts" aria-label="People and phones"></ul>
+        <button id="more" class="plain" type="button" hidden></button>
+        <p class="hint" id="no-contacts">No other phones here yet.</p>
       </div>
-      <label class="choice" id="camera-choice" hidden><input id="camera" type="checkbox"> Share my camera on video calls</label>
       <div class="call-meta" id="call-meta" hidden>
-        <span class="hint" id="call-phase" role="status"></span>
         <strong id="peer"></strong>
+        <span class="hint"><span id="call-phase" role="status"></span><time id="timer" hidden></time></span>
       </div>
       <div class="media" id="media" hidden>
         <video id="remote" class="remote" autoplay muted playsinline aria-label="Remote video"></video>
@@ -83,34 +83,43 @@ template.innerHTML = `
         <div id="player-entity" hidden></div>
         <p id="media-error" class="notice" role="status" hidden></p>
       </div>
-      <button id="play" type="button" hidden><ha-icon icon="mdi:volume-high"></ha-icon>Play call media</button>
-      <div class="actions" id="controls" hidden>
-        <button id="answer" type="button" class="primary"><ha-icon icon="mdi:phone-incoming"></ha-icon>Answer</button>
-        <button id="answer-room" type="button" hidden>Answer in room</button>
-        <button id="answer-camera" type="button"><ha-icon icon="mdi:video-outline"></ha-icon>Answer with camera</button>
-        <button id="mute" type="button" aria-pressed="false">Mute</button>
-        <button id="speaker" type="button" aria-pressed="false"><ha-icon icon="mdi:volume-off"></ha-icon><span>Mute speaker</span></button>
-        <button id="toggle-camera" type="button" aria-pressed="false"><ha-icon icon="mdi:video-outline"></ha-icon><span>Turn camera on</span></button>
-        <button id="end" type="button" class="danger"><ha-icon icon="mdi:phone-hangup"></ha-icon><span>End call</span></button>
+      <button id="play" class="primary" type="button" aria-label="Play call media" hidden>${icon("play")}Play</button>
+      <div class="controls" id="controls" hidden>
+        <button id="mute" type="button" aria-pressed="false">${icon("microphone")}<span>Mute</span></button>
+        <button id="toggle-camera" type="button" aria-pressed="false" aria-label="Turn camera on">${icon("video-outline")}<span>Camera</span></button>
+        <button id="show-extras" type="button" aria-expanded="false" aria-controls="extras">${icon("dots-horizontal")}<span>More</span></button>
+        <button id="end" type="button" class="danger" aria-label="End call">${icon("phone-hangup")}<span>End</span></button>
+        <button id="answer-camera" type="button" aria-label="Answer with camera">${icon("video-outline")}<span>Video</span></button>
+        <button id="answer" type="button" class="good">${icon("phone")}<span>Answer</span></button>
       </div>
+      <div class="controls" id="extras" hidden>
+        <button id="speaker" type="button" aria-pressed="false" aria-label="Mute speaker">${icon("volume-high")}<span>Sound</span></button>
+        <button id="show-tones" type="button" aria-expanded="false" aria-controls="tones">${icon("dialpad")}<span>Keypad</span></button>
+      </div>
+      <button id="answer-room" type="button" hidden>Answer in room</button>
+      <div class="keypad" id="tones" role="group" aria-label="Keypad tones" hidden></div>
       <form id="transfer" hidden>
         <label>Transfer to extension<input id="transfer-target" inputmode="numeric" pattern="[1-9][0-9]{1,7}" maxlength="8" required></label>
         <button type="submit">Send transfer request</button>
       </form>
-      <details id="tones" hidden><summary>Keypad tones</summary><div class="keypad" id="keypad"></div></details>
-      <button id="enable-ring" type="button" hidden>Enable ringing sound</button>
-      <details id="alerts" hidden>
-        <summary>Background call alerts</summary>
-        <p id="alert-status" role="status"></p>
-        <p class="hint">In the Companion app, allow notifications and sound. On Android, check the Simson incoming calls channel. On iPhone and iPad, allow time-sensitive alerts. Tap Open to answer to join using this device.</p>
-        <button type="button" id="refresh-alerts">Check again</button>
-      </details>
-      <button id="disconnect" type="button" hidden>Disconnect</button>
+      <details id="report" hidden><summary>Connection details</summary><p class="hint" id="report-text"></p></details>
+      <div class="settings" id="settings" hidden>
+        <label class="choice" id="camera-choice"><input id="camera" type="checkbox"> Send my camera on video calls</label>
+        <button id="enable-ring" type="button" hidden>${icon("bell-ring-outline")}Turn on ringing sound</button>
+        <button id="line-choice" type="button" hidden>Change extension</button>
+        <details id="alerts" hidden>
+          <summary>Background call alerts</summary>
+          <p id="alert-status" role="status"></p>
+          <p class="hint">In the Companion app, allow notifications and sound. On Android, check the Simson incoming calls channel. On iPhone and iPad, allow time-sensitive alerts. Tap Open to answer to join using this device.</p>
+          <button type="button" id="refresh-alerts">Check again</button>
+        </details>
+        <button id="disconnect" type="button">Disconnect</button>
+      </div>
     </section>
   </ha-card>`;
 
 const connectionLabels = { offline: "Disconnected", connecting: "Connecting", reconnecting: "Reconnecting", waiting: "Open in another tab", ready: "Ready" };
-const callLabels = { dialing: "Dialing", ringing: "Ringing", incoming: "Incoming call", connecting: "Answering", active: "In call", ending: "Ending call" };
+const callLabels = { dialing: "Calling", ringing: "Ringing", incoming: "Incoming call", connecting: "Answering", active: "In call", ending: "Ending call" };
 const views = {
   combined: { name: "Simson calls", icon: "mdi:phone-in-talk-outline", description: "Dial, answer and see video in one card." },
   dialer: { name: "Dialer", icon: "mdi:dialpad", description: "Dial SIP extensions for audio or video calls." },
@@ -140,7 +149,19 @@ class SimsonCallCard extends HTMLElement {
     this.receive = (snapshot, shared) => this.render(snapshot, shared);
     this.el.login.addEventListener("submit", (event) => { event.preventDefault(); void this.connect(); });
     this.el.password.addEventListener("focus", preparePhone, { once: true });
-    this.el["dial-mode"].addEventListener("change", () => this.renderDialMode());
+    this.el.number.addEventListener("input", () => { this.renderDial(); this.renderContacts(); });
+    this.el["settings-toggle"].addEventListener("click", () => {
+      this.settingsOpen = !this.settingsOpen;
+      this.render();
+    });
+    this.el.more.addEventListener("click", () => { this.showAll = !this.showAll; this.renderContacts(); });
+    this.el.allow.addEventListener("click", () => void this.allow());
+    this.el["show-extras"].addEventListener("click", () => { this.extrasOpen = !this.extrasOpen; this.render(); });
+    this.el["show-tones"].addEventListener("click", () => {
+      this.tonesOpen = !this.tonesOpen;
+      this.render();
+    });
+    this.el.report.addEventListener("toggle", () => this.watchReport());
     this.el.dial.addEventListener("submit", (event) => { event.preventDefault(); void this.call(false); });
     this.el.transfer.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -172,6 +193,8 @@ class SimsonCallCard extends HTMLElement {
       if (this.el.alerts.open) void this.checkAlerts();
     });
     this.el["refresh-alerts"].addEventListener("click", () => void this.checkAlerts());
+    this.el.setup.addEventListener("click", () => this.onsetup?.());
+    this.el.disconnect.addEventListener("click", () => forgetStart());
     this.el.disconnect.addEventListener("click", () => void this.binding?.group.disconnect(this.snapshot.connection !== "waiting"));
     this.el["enable-ring"].addEventListener("click", () => this.binding?.group.enableRing());
     this.el.people.addEventListener("toggle", () => { if (this.el.people.open) void this.loadPeople(); });
@@ -206,6 +229,7 @@ class SimsonCallCard extends HTMLElement {
       if (card) card.hass = value;
     }
     if (changed) this.watchPickup();
+    if (this.pickupLocal) this.checkPickup();
     this.renderLineChoice();
   }
 
@@ -214,6 +238,25 @@ class SimsonCallCard extends HTMLElement {
     this.renderLineChoice();
     if (this.snapshot.connection === "ready") this.lines?.remember(this.config.extension);
   }
+
+  // Without the companion integration there is no people list and no alert check.
+  set companion(value) {
+    if (this.hasCompanion === value) return;
+    this.hasCompanion = value;
+    if (this.config) this.render();
+  }
+
+  // A device line repairs itself. The card around this one knows how.
+  get onsetup() { return this.setUp; }
+  set onsetup(value) {
+    const changed = Boolean(this.setUp) !== Boolean(value);
+    this.setUp = value;
+    if (changed && this.config) this.render();
+  }
+
+  report(message) { this.binding?.group.report(message); }
+
+  connectFresh(password) { return this.binding?.group.connectFresh(password); }
 
   renderLineChoice() {
     const available = Boolean(this.lines && this.viewAccess.primary && !this.snapshot.call);
@@ -232,24 +275,75 @@ class SimsonCallCard extends HTMLElement {
     this.renderDirectory();
   }
 
+  get phones() {
+    return (this.discovered?.phones || []).filter((phone) => /^[1-9][0-9]{1,7}$/.test(phone.number));
+  }
+
+  get routes() { return outboundRoutes([...(this.discovered?.routes ?? []), ...this.config.routes]); }
+
   renderDirectory() {
     if (!this.config) return;
-    const phones = (this.discovered?.phones || []).filter((phone) => /^[1-9][0-9]{1,7}$/.test(phone.number));
-    const options = phones.map((phone) => {
-      const option = new Option(phone.name || phone.number, phone.number);
-      if (phone.video) option.label += " · Video";
-      return option;
-    });
-    this.el.destinations.replaceChildren(...options);
     const selection = this.el["outbound-route"].value;
-    const routes = outboundRoutes([...(this.discovered?.routes ?? []), ...this.config.routes]);
-    const providers = routes.map((route) => new Option(`${route.name} · ${route.prefix}`, route.prefix));
-    if (providers.length > 1) providers.unshift(new Option("Choose a route", ""));
-    this.el["outbound-route"].replaceChildren(...providers);
-    if (routes.some((route) => route.prefix === selection)) this.el["outbound-route"].value = selection;
-    this.el["outside-mode"].disabled = routes.length === 0;
-    if (this.el["dial-mode"].value === "outside" && !routes.length) this.el["dial-mode"].value = "auto";
-    this.renderDialMode();
+    const routes = this.routes;
+    const options = routes.map((route) => new Option(route.name, route.prefix));
+    if (options.length > 1) options.unshift(new Option("Choose a line", ""));
+    this.el["outbound-route"].replaceChildren(...options);
+    let known = selection;
+    try { known ||= localStorage.getItem(`simson.outgoing:${this.scope}`) ?? ""; } catch { /* Ask again next time. */ }
+    if (routes.some((route) => route.prefix === known)) this.el["outbound-route"].value = known;
+    this.renderDial();
+    this.renderContacts();
+  }
+
+  // One list: the contacts from the card first, then the phones of this location.
+  renderContacts() {
+    if (!this.config) return;
+    const chosen = this.config.contacts.map((contact) => ({ number: contact.extension, name: contact.name, video: contact.video, chosen: true }));
+    const everyone = this.constructor.view === "contacts" && chosen.length ? chosen :
+      [...chosen, ...this.phones.filter((phone) => !chosen.some((contact) => contact.number === phone.number))
+        .sort((a, b) => (b.online === true) - (a.online === true))];
+    const typed = this.constructor.view === "contacts" ? "" : this.el.number.value.trim().toLowerCase();
+    const matches = everyone.filter((phone) => !typed || phone.name?.toLowerCase().includes(typed) || phone.number.startsWith(typed));
+    const shown = this.showAll || typed ? matches : matches.slice(0, 5);
+    const key = JSON.stringify([shown, everyone.length, matches.length, this.showAll, this.config.videoEnabled]);
+    if (key === this.contactsKey) return;
+    this.contactsKey = key;
+    this.el.contacts.replaceChildren(...shown.map((phone) => {
+      const row = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "contact";
+      const name = document.createElement("span");
+      const detail = document.createElement("small");
+      name.textContent = phone.name || phone.number;
+      detail.textContent = [phone.name && phone.number, phone.online === true ? "Available" : phone.online === false ? "Offline" : ""].filter(Boolean).join(", ");
+      const initial = document.createElement("i");
+      initial.textContent = (phone.name || phone.number).trim().charAt(0).toUpperCase();
+      initial.dataset.online = String(phone.online ?? "");
+      initial.setAttribute("aria-hidden", "true");
+      const label = document.createElement("span");
+      label.className = "label";
+      label.append(name, detail);
+      button.append(initial, label);
+      button.setAttribute("aria-label", `Call ${phone.name || phone.number}`);
+      const prefersVideo = Boolean(phone.chosen && phone.video);
+      button.addEventListener("click", () => void this.call(prefersVideo, phone.number, true));
+      row.append(button);
+      if (phone.video && !prefersVideo && this.config.videoEnabled) {
+        const video = document.createElement("button");
+        video.type = "button";
+        video.className = "icon";
+        video.innerHTML = icon("video-outline");
+        video.setAttribute("aria-label", `Video call ${phone.name || phone.number}`);
+        video.addEventListener("click", () => void this.call(true, phone.number, true));
+        row.append(video);
+      }
+      return row;
+    }));
+    this.el.contacts.hidden = !shown.length;
+    this.el.more.hidden = Boolean(typed) || matches.length <= 5;
+    this.el.more.textContent = this.showAll ? "Show fewer" : `Show all ${matches.length}`;
+    this.el["no-contacts"].hidden = everyone.length > 0;
   }
 
   get phone() { return this.binding?.group.phone; }
@@ -300,15 +394,73 @@ class SimsonCallCard extends HTMLElement {
   }
 
   addKeypad() {
-    if (this.el.keypad.childElementCount) return;
+    if (this.el.tones.childElementCount) return;
     for (const tone of "123456789*0#") {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = tone;
       button.setAttribute("aria-label", `Send ${tone}`);
       button.addEventListener("click", () => this.phone?.dtmf(tone));
-      this.el.keypad.append(button);
+      this.el.tones.append(button);
     }
+  }
+
+  // Ask for the microphone and camera while nobody is waiting on the line.
+  async checkPermissions() {
+    if (this.permissionsChecked || !navigator.permissions?.query) return;
+    this.permissionsChecked = true;
+    const [microphone, camera] = await Promise.all(["microphone", "camera"].map((name) =>
+      navigator.permissions.query({ name }).then(({ state }) => state).catch(() => "unknown")));
+    this.missing = microphone === "denied" ? "blocked" : microphone === "prompt" ? "microphone" :
+      camera === "prompt" && this.config?.videoEnabled !== false && this.viewAccess.shareCamera ? "camera" : "";
+    this.renderPermissions();
+  }
+
+  renderPermissions() {
+    const visible = Boolean(this.missing && this.viewAccess.primary && this.snapshot.connection === "ready" && !this.snapshot.call && this.constructor.view !== "popup");
+    this.el.permissions.hidden = !visible;
+    this.el.allow.hidden = this.missing === "blocked";
+    this.el["permissions-text"].textContent = this.missing === "blocked" ?
+      "The microphone is blocked. Allow it for Home Assistant in the settings of this browser or app, then reload." :
+      `Allow the ${this.missing === "camera" ? "camera" : "microphone and camera"} now, so your first call starts without questions.`;
+  }
+
+  async allow() {
+    const result = await askPermissions({ camera: this.config.videoEnabled });
+    this.missing = result.microphone === "granted" ? "" : "blocked";
+    this.renderPermissions();
+  }
+
+  watchReport() {
+    clearInterval(this.reportTimer);
+    if (!this.el.report.open || this.snapshot.call?.phase !== "active") return;
+    const show = async () => {
+      const report = await this.phone?.mediaReport().catch(() => null);
+      if (!report) return;
+      this.el["report-text"].textContent = [
+        report.route === "relay" ? "Connected through a relay" : report.route === "direct" ? "Connected directly" : "No connection yet",
+        report.delay !== null && `${report.delay} ms delay`,
+        `${report.audioLoss}% of sound lost`,
+        this.snapshot.call?.video && (report.video ? `picture ${report.video}, ${report.videoLoss}% lost` : `no picture yet, ${report.videoPackets} packets received`),
+      ].filter(Boolean).join(", ") + ".";
+    };
+    void show();
+    this.reportTimer = setInterval(show, 3_000);
+  }
+
+  tick() {
+    const call = this.snapshot.call;
+    if (call?.phase !== "active") {
+      clearInterval(this.clock);
+      this.clock = this.started = undefined;
+      this.el.timer.hidden = true;
+      return;
+    }
+    this.started ??= Date.now();
+    this.clock ??= setInterval(() => this.tick(), 1_000);
+    const seconds = Math.floor((Date.now() - this.started) / 1000);
+    this.el.timer.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+    this.el.timer.hidden = false;
   }
 
   setConfig(input) {
@@ -348,24 +500,9 @@ class SimsonCallCard extends HTMLElement {
     this.el["live-controls"].hidden = false;
     this.el.state.hidden = false;
     this.renderLineChoice();
-    this.el["contacts-title"].hidden = this.constructor.view === "contacts";
     this.el["relay-settings"].hidden = !config.relay;
+    this.contactsKey = undefined;
     this.renderDirectory();
-    const cards = config.contacts.map((contact) => {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "contact";
-      const name = document.createElement("span");
-      const detail = document.createElement("small");
-      name.textContent = contact.name;
-      detail.textContent = `${contact.extension} · ${contact.video ? "Video" : "Audio"}`;
-      button.append(name, detail);
-      button.addEventListener("click", () => void this.call(contact.video, contact.extension, true));
-      return button;
-    });
-    this.el.contacts.replaceChildren(...cards);
-    this.el.contacts.hidden = cards.length === 0;
-    this.el["no-contacts"].hidden = cards.length > 0;
     this.attachSession();
     this.render();
     this.resetPeople();
@@ -397,6 +534,9 @@ class SimsonCallCard extends HTMLElement {
     window.removeEventListener("pageshow", this.resumeMedia);
     this.preview = false;
     this.stopPickupWatch();
+    clearInterval(this.reportTimer);
+    clearInterval(this.clock);
+    this.clock = undefined;
     this.leaveSession();
     this.resetPeople();
     this.renderExternalMedia();
@@ -415,6 +555,8 @@ class SimsonCallCard extends HTMLElement {
     const pending = this.pickupWatch;
     this.pickupWatch = null;
     this.pickupState = undefined;
+    this.pickupLocal = false;
+    clearTimeout(this.pickupTimer);
     if (pending?.stop) void Promise.resolve(pending.stop()).catch(() => {});
   }
 
@@ -436,11 +578,27 @@ class SimsonCallCard extends HTMLElement {
     }, { type: "simson_v2/watch_pickup", site_id: this.config.siteId, call_id: subscription.id }).then((stop) => {
       if (this.pickupWatch === subscription) subscription.stop = stop;
       else void Promise.resolve(stop()).catch(() => {});
-    }).catch(() => {
+    }).catch((error) => {
       if (this.pickupWatch !== subscription) return;
+      if (error?.code === "unknown_command") {
+        // No companion integration. The live calls sensor knows the call too.
+        this.pickupLocal = true;
+        this.pickupTimer = setTimeout(() => this.checkPickup(true), 5_000);
+        this.checkPickup();
+        return;
+      }
       this.pickupState = null;
       this.renderPickup();
     });
+  }
+
+  checkPickup(late = false) {
+    const calls = Object.values(this.ha?.states ?? {}).filter(({ attributes }) => attributes?.simson_calls).flatMap(({ attributes }) => attributes.calls ?? []);
+    const ringing = calls.find((call) => call.id === this.pickupID && call.phase === "ringing");
+    if (!ringing && !late && !this.pickupState) return;
+    this.pickupState = ringing ? { extension: this.config.extension, caller: "Incoming call" } : null;
+    if (ringing) preparePhone();
+    this.renderPickup();
   }
 
   resetAlerts() {
@@ -541,6 +699,7 @@ class SimsonCallCard extends HTMLElement {
       try {
         this.scope = credentialScope(this.config, this.ha?.user?.id);
         this.binding = joinSession(this.config, this.constructor.view, this.receive, this.scope);
+        if (this.config.entryId) this.binding.group.useIce(() => this.ha.callWS({ type: "simson/ice_servers", config_entry_id: this.config.entryId }));
         this.render();
       } catch (error) {
         this.render({ ...idleSnapshot, message: error.message }, { primary: true, media: false, shareCamera: false });
@@ -596,39 +755,43 @@ class SimsonCallCard extends HTMLElement {
     await this.binding?.group.connect(password, iceServers, ring, remember);
   }
 
-  renderDialMode() {
-    const mode = this.el["dial-mode"].value;
-    const [label, placeholder] = {
-      auto: ["Extension or dial code", "e.g. 1002"],
-      extension: ["SIP extension", "e.g. 201"],
-      route: ["Configured dial code", "e.g. *81"],
-      outside: ["Phone number", "Include country code if needed"],
-    }[mode];
-    this.el["dial-label"].textContent = label;
-    this.el.number.placeholder = placeholder;
-    this.el["route-choice"].hidden = mode !== "outside";
-    this.el["outbound-route"].required = mode === "outside";
-    if (mode === "outside") this.el.number.removeAttribute("list");
-    else this.el.number.setAttribute("list", "destinations");
-    this.el.video.hidden = mode === "outside" || this.config?.videoEnabled === false;
-    this.renderCameraChoice();
+  get dialPlan() { return planDial(this.el.number.value, this.phones, this.config ? this.routes : []); }
+
+  renderDial() {
+    if (!this.config) return;
+    const { kind } = this.dialPlan;
+    const routes = this.routes;
+    const outside = kind === "outside";
+    this.el.actions.hidden = kind === "empty";
+    this.el["route-choice"].hidden = !outside || routes.length < 2;
+    this.el["outbound-route"].required = outside && routes.length > 1;
+    this.el["route-hint"].hidden = !outside || routes.length > 1;
+    this.el["route-hint"].textContent = routes.length ? `Uses ${routes[0].name}.` : "This extension has no line for outside calls. Allow it on a line in Simson.";
+    this.el.video.hidden = outside || this.config.videoEnabled === false;
+    const ready = kind === "inside" || outside && routes.length > 0;
+    this.el.video.disabled = this.el.dial.querySelector("[type=submit]").disabled = !ready;
   }
 
-  renderCameraChoice() {
-    const view = this.constructor.view;
-    this.el["camera-choice"].hidden = this.snapshot.connection !== "ready" || !!this.snapshot.call ||
-      this.el["dial-mode"].value === "outside" || this.config?.videoEnabled === false ||
-      !(view === "combined" || view === "dialer" || view === "contacts" && this.viewAccess.primary);
-  }
-
-  async call(video, destination = this.el.number.value.trim(), contact = false) {
+  async call(video, destination, contact = false) {
     try {
       if (!this.phone) return;
       this.binding.group.enableRing();
-      const mode = this.el["dial-mode"].value;
-      const number = contact ? destination : dialDestination(destination, mode, this.el["outbound-route"].value);
-      if (number === this.config.extension) throw new Error("Choose a different extension to call.");
-      await this.phone.dial(number, video && this.config.videoEnabled && (contact || mode !== "outside"), this.binding.group.shareCamera);
+      let number = destination;
+      if (!contact) {
+        const plan = this.dialPlan;
+        if (plan.kind === "empty") return;
+        if (plan.kind === "name") throw new Error("Nobody here has that name. Pick someone from the list or enter a number.");
+        const routes = this.routes;
+        const prefix = routes.length === 1 ? routes[0].prefix : this.el["outbound-route"].value;
+        if (plan.kind === "outside" && !prefix) throw new Error("Choose which line to call with.");
+        number = dialDestination(plan.number, plan.kind === "outside" ? "outside" : "auto", prefix);
+        if (plan.kind === "outside") {
+          video = false;
+          try { localStorage.setItem(`simson.outgoing:${this.scope}`, prefix); } catch { /* Ask again next time. */ }
+        }
+      }
+      if (number === this.config.extension) throw new Error("That is this phone. Choose someone else.");
+      await this.phone.dial(number, Boolean(video && this.config.videoEnabled), this.binding.group.shareCamera);
     } catch (error) {
       this.binding?.group.report(error instanceof Error ? error.message : "Could not start the call.");
     }
@@ -691,6 +854,7 @@ class SimsonCallCard extends HTMLElement {
   render(snapshot = this.snapshot, access = this.viewAccess) {
     const previous = this.snapshot.call?.phase;
     const wasRemembered = this.snapshot.remembered;
+    const wasRejected = this.snapshot.rejected;
     if (snapshot.remembered !== wasRemembered) this.el.remember.checked = Boolean(snapshot.remembered);
     this.snapshot = snapshot;
     this.viewAccess = access;
@@ -699,6 +863,11 @@ class SimsonCallCard extends HTMLElement {
       this.updateDashboardPhone(snapshot, wasRemembered);
     }
     if (snapshot.connection === "ready") this.lines?.remember(this.config?.extension);
+    if (snapshot.rejected && !wasRejected && access.primary) this.onrejected?.();
+    if (snapshot.connection === "ready" && access.primary) {
+      this.onready?.();
+      void this.checkPermissions();
+    }
     this.renderLineChoice();
     const { call, connection, message, local, remote } = snapshot;
     const view = this.constructor.view;
@@ -711,6 +880,10 @@ class SimsonCallCard extends HTMLElement {
       this.hidden = !primary || !(call || this.pickupState);
       this.el["line-choice"].hidden = true;
     }
+    if (previous === "active" && !active || snapshot.call === null) this.tonesOpen = this.extrasOpen = false;
+    this.el["settings-toggle"].hidden = !primary || !!call || view === "popup" || !this.config;
+    this.el["settings-toggle"].setAttribute("aria-expanded", String(Boolean(this.settingsOpen)));
+    this.el.settings.hidden = !this.settingsOpen || this.el["settings-toggle"].hidden;
     this.el.state.textContent = connectionLabels[connection];
     this.el.state.dataset.ready = String(ready);
     this.el["take-over"].hidden = !primary || connection !== "waiting" || !this.binding?.group.tabChannel;
@@ -719,6 +892,9 @@ class SimsonCallCard extends HTMLElement {
     this.el.notice.hidden = !primary || !(message || notification);
     this.el.notice.textContent = primary ? message || notification : "";
     this.el.login.hidden = !primary || !!call || connection !== "offline" && !this.editingLine;
+    // A line that belongs to this device never asks for a password.
+    this.el.setup.hidden = this.el.login.hidden || !this.setUp || this.editingLine;
+    if (!this.el.setup.hidden) this.el.login.hidden = true;
     this.el["remember-choice"].hidden = !this.scope;
     this.el["remember-hint"].hidden = !this.scope;
     this.el.login.querySelector("button[type=submit]").disabled = !secure;
@@ -726,16 +902,18 @@ class SimsonCallCard extends HTMLElement {
       this.lines?.allowed.length > 1 ? "Use a different extension on each device." :
       `Dial ${this.config?.extension} from another Simson phone to reach this screen while it is connected.`;
     this.el.dial.hidden = !ready || this.editingLine || !!call || !["combined", "dialer"].includes(view);
-    const showPeople = Boolean(ready && !call && this.config?.siteId && ["combined", "people"].includes(view));
+    const showPeople = Boolean(ready && !call && this.config?.siteId && view === "people");
     const openingPeople = showPeople && this.el.people.hidden;
     this.el.people.hidden = !showPeople;
     if (openingPeople && view === "people" && !this.el.people.open) this.el.people.open = true;
     else if (openingPeople && this.el.people.open) void this.loadPeople();
     this.el.camera.checked = shareCamera;
-    this.renderCameraChoice();
-    this.el.directory.hidden = !ready || !!call || view !== "contacts" && (view !== "combined" || this.config?.contacts.length === 0);
-    this.el.alerts.hidden = !primary || !!call || !this.config?.siteId || !["combined", "dialer", "controls"].includes(view);
-    this.el.disconnect.hidden = !primary || connection === "offline" && !snapshot.remembered || !!call;
+    this.el["camera-choice"].hidden = this.config?.videoEnabled === false;
+    this.el.directory.hidden = !ready || !!call || this.editingLine || !["contacts", "combined"].includes(view);
+    if (ready && previous && !call && this.el.number.value) { this.el.number.value = ""; this.renderDial(); this.renderContacts(); }
+    this.el.alerts.hidden = !this.config?.siteId || this.hasCompanion === false;
+    this.renderPermissions();
+    this.el.disconnect.hidden = connection === "offline" && !snapshot.remembered;
     this.el.disconnect.textContent = connection === "waiting" ? "Cancel waiting" : snapshot.remembered ? "Disconnect and forget" : "Disconnect";
     const group = this.binding?.group;
     this.el["enable-ring"].hidden = !primary || !ready || !!call || !group?.ringEnabled || group.audio?.state === "running" || !globalThis.AudioContext;
@@ -746,7 +924,11 @@ class SimsonCallCard extends HTMLElement {
     this.el["idle-view"].hidden = !idleMessage;
     this.el["idle-view"].textContent = idleMessage;
     this.el["call-phase"].textContent = active && call.mediaConnection && call.mediaConnection !== "connected" ?
-      "Connecting media" : call ? callLabels[call.phase] : "";
+      "Connecting" : call ? callLabels[call.phase] : "";
+    this.tick();
+    const extras = Boolean(active && primary && this.extrasOpen);
+    this.el.report.hidden = !extras;
+    if (!extras) this.el.report.open = false;
     this.el["call-phase"].setAttribute("aria-live", primary ? "polite" : "off");
     const knownPeer = this.config?.contacts.find((entry) => entry.extension === call?.peer) ??
       this.discovered?.phones?.find((entry) => entry.number === call?.peer);
@@ -769,24 +951,30 @@ class SimsonCallCard extends HTMLElement {
     }
     this.el["answer-camera"].hidden = !incoming || !call.video;
     this.el.end.disabled = call?.phase === "ending";
-    this.el.end.querySelector("span").textContent = incoming ? "Decline" : active ? "End call" : "Cancel call";
+    this.el.end.querySelector("span").textContent = incoming ? "Decline" : active ? "End" : "Cancel";
+    this.el.end.setAttribute("aria-label", incoming ? "Decline" : active ? "End call" : "Cancel call");
     this.el.mute.hidden = !active;
     this.el.mute.setAttribute("aria-pressed", String(call?.muted ?? false));
-    this.el.mute.textContent = call?.muted ? "Unmute" : "Mute";
-    this.el.speaker.hidden = !active;
+    this.el.mute.querySelector("span").textContent = call?.muted ? "Unmute" : "Mute";
+    this.el.mute.firstElementChild.setAttribute("icon", call?.muted ? "mdi:microphone-off" : "mdi:microphone");
+    this.el["show-extras"].hidden = !active;
+    this.el["show-extras"].setAttribute("aria-expanded", String(extras));
+    this.el.extras.hidden = !extras;
     this.el.speaker.setAttribute("aria-pressed", String(Boolean(call?.speakerMuted)));
-    this.el.speaker.querySelector("span").textContent = call?.speakerMuted ? "Unmute speaker" : "Mute speaker";
+    this.el.speaker.setAttribute("aria-label", call?.speakerMuted ? "Unmute speaker" : "Mute speaker");
+    this.el.speaker.firstElementChild.setAttribute("icon", call?.speakerMuted ? "mdi:volume-off" : "mdi:volume-high");
     const cameraToggle = this.el["toggle-camera"];
     cameraToggle.hidden = !active || !call.video || Boolean(call.room && !local?.getVideoTracks().length);
     cameraToggle.disabled = Boolean(call?.cameraChanging);
     cameraToggle.setAttribute("aria-pressed", String(Boolean(call?.camera)));
-    cameraToggle.querySelector("span").textContent = call?.cameraChanging ? "Starting camera…" :
-      call?.camera ? "Turn camera off" : "Turn camera on";
-    this.el.tones.hidden = !active || !primary;
-    this.el.transfer.hidden = !active || !call.outgoing || !primary || !this.config?.transferCode;
+    cameraToggle.setAttribute("aria-label", call?.cameraChanging ? "Starting camera…" : call?.camera ? "Turn camera off" : "Turn camera on");
+    cameraToggle.querySelector("span").textContent = call?.cameraChanging ? "Starting…" : "Camera";
+    cameraToggle.firstElementChild.setAttribute("icon", call?.camera ? "mdi:video" : "mdi:video-off-outline");
+    this.el["show-tones"].setAttribute("aria-expanded", String(Boolean(this.tonesOpen)));
+    this.el.tones.hidden = !extras || !this.tonesOpen;
+    this.el.transfer.hidden = !extras || !call.outgoing || !this.config?.transferCode;
     if (!active) this.el["transfer-target"].value = "";
     if (active && primary) this.addKeypad();
-    if (!active) this.el.tones.open = false;
     const visibleLocal = media && local?.getVideoTracks().some(track => track.enabled && track.readyState === "live");
     this.el.local.hidden = !visibleLocal;
     if (this.el.local.srcObject !== (visibleLocal ? local : null)) this.el.local.srcObject = visibleLocal ? local : null;
@@ -847,6 +1035,12 @@ class SimsonCallCard extends HTMLElement {
 }
 
 export { preparePhone } from "./session.js";
+
+// Connect the remembered phone of this browser while Home Assistant still loads.
+export function startPhone({ user, config }) {
+  const line = readConfig(config);
+  return startEarly(line, credentialScope(line, user));
+}
 
 export function browserCallAction(action, options = {}, userId) {
   const { site_id, extension, destination, video = false, camera, mode = "auto", prefix, tone } = options;

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import re
+from typing import Any
 
 from .model import Automation, Extension, Workspace
 
@@ -54,6 +56,77 @@ def default_caller(workspace: Workspace, preferred: str | None = None, *, exclud
             raise ResolveError("This button needs another enabled phone at the same location to ring first.")
         raise ResolveError("There is no enabled phone to call from. Enable a phone in Simson first.")
     return usable[0].extension
+
+
+@dataclass(frozen=True)
+class CallPlan:
+    """What the API needs to place one call."""
+
+    node_id: str
+    source_id: str
+    target_id: str
+    source_extension: str
+    route_id: str | None = None  # set for an outside number
+    number: str | None = None
+
+
+def outside_number(value: str) -> str:
+    """Normalize what people type, such as "+91 98765-43210" or "0091…"."""
+    digits = re.sub(r"[\s().\-]", "", str(value))
+    if digits.startswith("00"):
+        digits = "+" + digits[2:]
+    if not re.fullmatch(r"\+[1-9][0-9]{5,14}", digits):
+        raise ResolveError(f"Write “{value}” with its country code, such as +91 98765 43210.")
+    return digits
+
+
+def find_line(workspace: Workspace, wanted: str) -> dict[str, Any]:
+    """Find an outgoing line by its id, name, dial code or own number."""
+    text = str(wanted).strip().casefold()
+    for key in ("id", "prefix", "number", "name"):
+        matches = [line for line in workspace.outbound_routes if str(line[key] or "").casefold() == text]
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            raise ResolveError(f"More than one outgoing line is named “{wanted}”. Use its dial code.")
+    raise ResolveError(f"There is no outgoing line “{wanted}” at this location.")
+
+
+def plan_any_call(workspace: Workspace, target: str, *, caller: str | None = None, preferred: str | None = None, line: str | None = None) -> CallPlan:
+    """Plan a call to a phone or to an outside number.
+
+    caller is a demand; preferred is the default phone, which gives way to
+    another phone when the chosen line does not allow it.
+    """
+    wanted = str(target or "").strip()
+    if not wanted:
+        raise ResolveError("Enter an extension or a phone number to call.")
+    if any(ext.extension == wanted for ext in workspace.extensions.values()):
+        source = str(caller or default_caller(workspace, preferred, exclude_id=find_extension(workspace, wanted).id))
+        node, source_id, target_id = plan_call(workspace, source, wanted)
+        return CallPlan(node, source_id, target_id, source)
+    if EXTENSION.fullmatch(wanted) and len(wanted) <= 5:
+        raise ResolveError(f"There is no extension {wanted} at this location.")
+    number = outside_number(wanted)
+    if not workspace.media_node_id:
+        raise ResolveError("This location has no active voice service yet.")
+    source = find_extension(workspace, caller).extension if caller else default_caller(workspace, preferred)
+    if line:
+        chosen = find_line(workspace, line)
+    else:
+        usable = [item for item in workspace.outbound_routes if item["gateway_id"]]
+        usable.sort(key=lambda item: (source not in item["extensions"], item["online"] is False))
+        if not usable:
+            raise ResolveError("No outgoing line at this location can call outside numbers. Add one in Simson first.")
+        chosen = usable[0]
+    if not chosen["gateway_id"]:
+        raise ResolveError(f"“{chosen['name']}” is dialed from a phone: dial {chosen['prefix']}{number}.")
+    if source not in chosen["extensions"]:
+        if caller:
+            raise ResolveError(f"Extension {source} is not allowed on “{chosen['name']}”. Allow it on that line in Simson, or call from {', '.join(chosen['extensions'][:3])}.")
+        phones = {ext.extension: ext for ext in workspace.extensions.values()}
+        source = min(chosen["extensions"], key=lambda item: phones[item].online is not True)
+    return CallPlan(workspace.media_node_id, find_extension(workspace, source).id, chosen["gateway_id"], source, chosen["id"], number)
 
 
 def find_automation(workspace: Workspace, wanted: str) -> Automation:

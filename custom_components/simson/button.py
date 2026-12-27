@@ -9,8 +9,9 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import SimsonError
 from .coordinator import SimsonConfigEntry, SimsonCoordinator
-from .entity import SimsonEntity, extension_device, workspace_device
+from .entity import RoomEntity, SimsonEntity, SimsonSetting, extension_device, workspace_device
 from .resolve import ResolveError, default_caller, find_automation, plan_call, runnable
+from .room.manager import Room
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
@@ -32,6 +33,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry, async
         if fresh:
             async_add_entities(fresh)
 
+    async_add_entities([SimsonCallNumber(entry), SimsonEndCalls(entry)])
+    entry.runtime_data.rooms.on_added(lambda room: async_add_entities([
+        RoomButton(room, "start", "mdi:phone"), RoomButton(room, "answer", "mdi:phone-incoming"), RoomButton(room, "end", "mdi:phone-hangup")]))
     _add_new()
     entry.async_on_unload(coordinator.async_add_listener(_add_new))
 
@@ -62,6 +66,42 @@ class SimsonCallButton(SimsonEntity, ButtonEntity):
         except (ResolveError, SimsonError) as error:
             raise HomeAssistantError(str(error)) from error
         await self.coordinator.async_request_refresh()
+
+
+class SimsonCallNumber(SimsonSetting, ButtonEntity):
+    """Calls the number to call, through the chosen outgoing line, after the chosen delay."""
+
+    _attr_icon = "mdi:phone-dial"
+
+    def __init__(self, entry: SimsonConfigEntry) -> None:
+        super().__init__(entry, "call_number")
+
+    async def async_press(self) -> None:
+        await self.calls.place(self.calls.target)
+
+
+class SimsonEndCalls(SimsonSetting, ButtonEntity):
+    """Ends every call at this location, and calls that still wait for their delay."""
+
+    _attr_icon = "mdi:phone-hangup"
+
+    def __init__(self, entry: SimsonConfigEntry) -> None:
+        super().__init__(entry, "end_calls")
+
+    async def async_press(self) -> None:
+        await self.calls.end_all()
+
+
+class RoomButton(RoomEntity, ButtonEntity):
+    """Start, answer or end the call of a room."""
+
+    def __init__(self, room: Room, key: str, icon: str) -> None:
+        super().__init__(room, key)
+        self._attr_icon = icon
+
+    async def async_press(self) -> None:
+        rooms = self.room.manager
+        await {"start": rooms.async_call, "answer": rooms.async_answer, "end": rooms.async_end}[self.key](self.room)
 
 
 class SimsonPresetButton(SimsonEntity, ButtonEntity):

@@ -1,0 +1,83 @@
+blueprint:
+  name: SOS button calls for help
+  description: >-
+    When a button is pressed or a sensor turns on, a Simson room calls your
+    contacts one after another until somebody answers. The room uses its own
+    camera, microphone, speaker and TV. Choose those on the Simson room card.
+  domain: automation
+  source_url: https://github.com/architechlabs/simson-haos/blob/main/blueprints/automation/simson/sos_room_call.yaml
+  input:
+    trigger_entity:
+      name: Button or sensor
+      description: Any button, door contact, motion, smoke or leak sensor, or switch.
+      selector:
+        entity:
+          filter:
+            - domain:
+                - binary_sensor
+                - button
+                - event
+                - input_boolean
+                - input_button
+                - switch
+    room:
+      name: Room
+      description: The “Call” sensor of the Simson room that makes the call.
+      selector:
+        entity:
+          filter:
+            - integration: simson
+              domain: sensor
+              device_class: enum
+    contacts:
+      name: Who to call, in this order
+      description: Extensions, or phone numbers with the country code.
+      selector:
+        text:
+          multiple: true
+    ring_time:
+      name: Ring each contact for
+      default: 25
+      selector:
+        number:
+          min: 10
+          max: 60
+          unit_of_measurement: seconds
+triggers:
+  - trigger: state
+    entity_id: !input trigger_entity
+    not_to:
+      - unavailable
+      - unknown
+variables:
+  room: !input room
+  contacts: !input contacts
+  ring_time: !input ring_time
+conditions:
+  # A button has a new time after each press. Everything else must turn on.
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none and trigger.to_state is not none and
+         (trigger.to_state.domain in ['button', 'event', 'input_button'] and trigger.from_state.state != 'unavailable'
+         or trigger.to_state.state == 'on' and trigger.from_state.state != 'on') }}
+actions:
+  - repeat:
+      for_each: "{{ contacts }}"
+      sequence:
+        - action: simson.start_room_call
+          continue_on_error: true
+          data:
+            room: "{{ state_attr(room, 'simson_room') }}"
+            to: "{{ repeat.item }}"
+            timeout: "{{ ring_time | int }}"
+        - wait_template: "{{ not is_state(room, 'idle') }}"
+          timeout:
+            seconds: 3
+        - wait_template: "{{ states(room) in ['active', 'idle', 'offline'] }}"
+          timeout:
+            seconds: "{{ ring_time | int + 10 }}"
+        - if: "{{ is_state(room, 'active') }}"
+          then:
+            - stop: Somebody answered.
+mode: single
+max_exceeded: silent

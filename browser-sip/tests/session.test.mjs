@@ -155,3 +155,40 @@ test("the dashboard popup takes over call controls and playback after navigation
   assert.equal(layout.get("popup").primary, true);
   assert.equal(layout.get("popup").media, true);
 });
+
+test("the remembered phone starts before any card and the first card takes it over", async () => {
+  const { startEarly } = await import("../src/session.js");
+  const early = startEarly({ ...line, extension: "209", keepConnected: true }, JSON.stringify(["anna"]));
+  let closed = 0;
+  early.group.phone = { close: () => { closed += 1; } };
+  const card = joinSession({ ...line, extension: "209", keepConnected: true }, "popup", () => {}, JSON.stringify(["anna"]));
+  assert.equal(card.group, early.group);
+  assert.equal(card.group.held, false);
+  early.drop();
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(closed, 0, "a card is using it");
+  card.leave();
+  await card.group.disconnect();
+
+  const stranger = startEarly({ ...line, extension: "210", keepConnected: true }, JSON.stringify(["ben"]));
+  stranger.group.phone = { close: () => { closed += 1; } };
+  stranger.drop();
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(closed, 2, "a phone nobody confirmed is closed");
+});
+
+test("relay addresses reach a running phone and a failed lookup changes nothing", async () => {
+  const joined = joinSession({ ...line, extension: "211" }, "combined", () => {});
+  const given = [];
+  joined.group.phone = { close() {}, setIceServers: (servers) => given.push(servers) };
+  joined.group.useIce(async () => { throw new Error("offline"); });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(given.length, 0);
+  joined.group.useIce(async () => ({ ice_servers: [{ urls: ["turn:relay"] }] }));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(given, [[{ urls: ["turn:relay"] }]]);
+  joined.group.useIce(async () => { given.push("again"); return {}; });
+  assert.equal(given.length, 1, "fresh addresses are not asked for again");
+  joined.leave();
+  await joined.group.disconnect();
+});

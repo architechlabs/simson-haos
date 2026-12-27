@@ -2,20 +2,24 @@ import { Invitation, Inviter, Registerer, RegistererState, SessionState, UserAge
 import { RoomMedia } from "./room-media.js";
 import { sipDestination } from "./config.js";
 
-const retryDelays = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
+const retryDelays = [250, 1_000, 2_000, 4_000, 8_000, 15_000];
 const foregroundRefreshAge = 60_000;
+// A phone or tablet that slept this long may hold a socket the network dropped.
+const sleepCheckAge = 10_000;
+const probeDeadline = 2_500;
+// A line that was just made needs a moment to reach the voice server.
+const settleTime = 90_000;
 const audioConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
 const videoConstraints = { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 20, max: 24 } };
 const managedStun = "stun:stun.cloudflare.com:3478";
 
 export function browserIceServers(siteId, relayServers) {
-  return siteId ? [{ urls: managedStun }, ...relayServers] : relayServers;
+  const known = relayServers.some(({ urls }) => [urls].flat().some((url) => /^stuns?:/.test(url)));
+  return siteId && !known ? [{ urls: managedStun }, ...relayServers] : relayServers;
 }
 
-export function hasRoutedAudioCandidate(sdp) {
-  const audio = sdp.split(/^m=/m).find((section) => section.startsWith("audio "));
-  if (!audio) return false;
-  const candidates = audio.matchAll(/^a=candidate:\S+ 1 udp \d+ ((?:\d{1,3}\.){3}\d{1,3}) ([1-9]\d{0,4}) typ (?:host|srflx|relay)(?=\s|$)/gim);
+function hasRoutedCandidate(section) {
+  const candidates = section.matchAll(/^a=candidate:\S+ 1 udp \d+ ((?:\d{1,3}\.){3}\d{1,3}) ([1-9]\d{0,4}) typ (?:host|srflx|relay)(?=\s|$)/gim);
   for (const [, address, port] of candidates) {
     const [a, b, c, d] = address.split(".").map(Number);
     if (Number(port) > 65_535 || ![a, b, c, d].every((part) => part <= 255)) continue;
@@ -25,6 +29,27 @@ export function hasRoutedAudioCandidate(sdp) {
   }
   return false;
 }
+
+const mediaSections = (sdp) => sdp.split(/^m=/m).slice(1);
+
+export function hasRoutedAudioCandidate(sdp) {
+  const audio = mediaSections(sdp).find((section) => section.startsWith("audio "));
+  return Boolean(audio && hasRoutedCandidate(audio));
+}
+
+// SIP sends one complete offer, so every line that carries its own media needs a
+// public route in it. Slower candidates add nothing once each line has one.
+export function iceReady(sdp) {
+  const lines = mediaSections(sdp).filter((section) => !/^\w+ 0 /.test(section) && !/^a=bundle-only/m.test(section));
+  return lines.length > 0 && lines.every(hasRoutedCandidate);
+}
+
+export function iceGrace(sdp, iceServers) {
+  const relay = iceServers.some(({ urls }) => [urls].flat().some((url) => /^turns?:/.test(url)));
+  return relay && !/ typ relay(?=\s|$)/m.test(sdp) ? 700 : 100;
+}
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 class MediaRouteUnavailable extends Error {
   constructor() {
@@ -65,6 +90,29 @@ class PhoneMedia extends Web.SessionDescriptionHandler {
   constructor(logger, factory, configuration, requireRoutedAudio) {
     super(logger, factory, configuration);
     this.requireRoutedAudio = requireRoutedAudio;
+    this.iceServers = configuration.peerConnectionConfiguration.iceServers;
+  }
+
+  // SIP.js waits for every candidate, up to its timeout, before each call and
+  // each answer. Send as soon as the offer can work from another network.
+  waitForIceGatheringComplete(restart, timeout) {
+    const complete = super.waitForIceGatheringComplete(restart, timeout);
+    const peer = this.peerConnection;
+    if (!peer || peer.iceGatheringState === "complete") return complete;
+    let timer;
+    const check = () => {
+      const sdp = peer.localDescription?.sdp ?? "";
+      if (!iceReady(sdp)) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => this.iceGatheringComplete(), iceGrace(sdp, this.iceServers));
+    };
+    const stop = () => {
+      clearTimeout(timer);
+      peer.removeEventListener("icecandidate", check);
+    };
+    peer.addEventListener("icecandidate", check);
+    check();
+    return complete.finally(stop);
   }
 
   async getDescription(options, modifiers) {
@@ -113,12 +161,18 @@ export class PhoneRegisterer extends Registerer {
 }
 
 export class BrowserPhone {
-  constructor(config, publish, iceServers = [], restoredLogin = false) {
+  constructor(config, publish, iceServers = [], restoredLogin = false, fresh = false) {
+    this.settleUntil = fresh ? Date.now() + settleTime : 0;
     this.roomSources = new WeakMap();
     this.config = config;
     // Managed lines have a public 443 route that works on more networks.
     // The direct SIP listener remains available if that route is down.
     this.websocket = config.websocketFallback || config.websocket;
+    this.routeKey = `simson.route:${config.realm}`;
+    try {
+      const known = globalThis.localStorage?.getItem(this.routeKey);
+      if (known && config.websocketFallback && known === config.websocket) this.websocket = known;
+    } catch { /* Browser storage may be restricted. */ }
     this.publish = publish;
     this.iceServers = browserIceServers(config.siteId, iceServers);
     this.restoredLogin = restoredLogin;
@@ -126,22 +180,40 @@ export class BrowserPhone {
     this.call = null;
     this.retry = 0;
     this.closed = false;
+    this.wentHidden = () => { this.hiddenAt = Date.now(); };
     this.resumeNetwork = () => {
       if (this.closed || this.reconnectRunning) return;
+      const slept = this.hiddenAt !== undefined && Date.now() - this.hiddenAt >= sleepCheckAge;
+      this.hiddenAt = undefined;
       if (this.connection === "reconnecting" && Date.now() >= (this.retryNotBefore ?? 0)) {
         clearTimeout(this.timer);
         this.timer = undefined;
+        this.retry = 0;
         this.reconnect(true);
       } else if (this.connection === "ready" && !this.ua?.isConnected()) {
         this.transportFailed = true;
         this.reconnect(true);
-      } else if (this.connection === "ready" && Date.now() - Math.max(this.lastAccepted ?? 0, this.lastProbe ?? 0) >= foregroundRefreshAge) {
+      } else if (this.connection === "ready" && (slept || Date.now() - Math.max(this.lastAccepted ?? 0, this.lastProbe ?? 0) >= foregroundRefreshAge)) {
         this.lastProbe = Date.now();
         void this.register();
+        // Mobile systems can keep a socket "open" long after the network dropped
+        // it. A healthy line answers well inside this deadline.
+        clearTimeout(this.probeTimer);
+        if (!this.call) this.probeTimer = setTimeout(() => {
+          if (this.closed || this.call || this.connection !== "ready") return;
+          this.replaceAgent = true;
+          this.reconnect(true);
+        }, probeDeadline);
       }
     };
-    this.resumeVisible = () => { if (document.visibilityState === "visible") this.resumeNetwork(); };
+    this.resumeVisible = () => {
+      if (document.visibilityState === "visible") this.resumeNetwork();
+      else this.wentHidden();
+    };
   }
+
+  // Relay passes expire, so each call uses the newest ones.
+  setIceServers(iceServers) { this.iceServers = browserIceServers(this.config.siteId, iceServers); }
 
   update(values) {
     if(values.call===null)this.call?.room?.close();
@@ -152,12 +224,31 @@ export class BrowserPhone {
     this.publish({
       connection: this.connection,
       message: this.message ?? "",
+      rejected: Boolean(this.rejected),
       call: call ? { phase: call.phase, peer: call.peer, callerName: call.callerName, video: call.video, muted: call.muted,
         speakerMuted: Boolean(call.speakerMuted), camera: Boolean(camera), cameraChanging: Boolean(call.cameraChanging), room: Boolean(call.room), roomOutput: call.room?.speaker,
         mediaConnection: handler?.peerConnection?.connectionState, outgoing: call.outgoing } : null,
       local: handler?.localMediaStream,
       remote: handler?.remoteMediaStream,
     });
+  }
+
+  // Facts about the running call, in words for the person and for support.
+  async mediaReport() {
+    const peer = this.call?.session.sessionDescriptionHandler?.peerConnection;
+    if (!peer) return null;
+    const stats = [...(await peer.getStats()).values()];
+    const of = (type, kind) => stats.find((report) => report.type === type && (report.kind ?? report.mediaType) === kind);
+    const pair = stats.find((report) => report.type === "candidate-pair" && report.nominated && report.state === "succeeded");
+    const local = pair && stats.find((report) => report.id === pair.localCandidateId);
+    const video = of("inbound-rtp", "video");
+    const audio = of("inbound-rtp", "audio");
+    const lost = (report) => {
+      const total = (report?.packetsReceived ?? 0) + Math.max(0, report?.packetsLost ?? 0);
+      return total ? Math.round(100 * Math.max(0, report.packetsLost ?? 0) / total) : 0;
+    };
+    return { route: local ? (local.candidateType === "relay" ? "relay" : "direct") : "none", delay: pair?.currentRoundTripTime ? Math.round(pair.currentRoundTripTime * 1000) : null,
+      video: video?.frameWidth ? `${video.frameWidth} × ${video.frameHeight}` : null, videoPackets: video?.packetsReceived ?? 0, videoLoss: lost(video), audioLoss: lost(audio) };
   }
 
   async incomingVideoState() {
@@ -203,10 +294,11 @@ export class BrowserPhone {
       logConfiguration: false,
       logBuiltinEnabled: false,
       noAnswerTimeout: 45,
-      transportOptions: { server: this.websocket, traceSip: false, connectionTimeout: 8, keepAliveInterval: 25 },
+      transportOptions: { server: this.websocket, traceSip: false, connectionTimeout: 4, keepAliveInterval: 25 },
       sessionDescriptionHandlerFactory: (session) => new PhoneMedia(session.userAgent.getLogger("media"), (...args) => this.roomSources.has(session) ? Promise.resolve(this.roomSources.get(session)) : factory(...args), {
         iceGatheringTimeout: this.iceServers.length ? 4_000 : 1_200,
-        peerConnectionConfiguration: { iceServers: this.iceServers, bundlePolicy: "balanced", rtcpMuxPolicy: "require" },
+        // Gather while the microphone opens, so the call can leave straight after it.
+        peerConnectionConfiguration: { iceServers: this.iceServers, iceCandidatePoolSize: 2, bundlePolicy: "balanced", rtcpMuxPolicy: "require" },
       }, Boolean(this.config.siteId)),
       delegate: {
         onConnect: () => {
@@ -237,23 +329,27 @@ export class BrowserPhone {
       }
     });
     registerer.waitingChange.addListener((waiting) => {
-      if (!current()) return;
-      clearTimeout(this.registrationTimer);
-      if (waiting) {
-        // A WebView can retain an open socket without delivering the SIP reply.
-        this.registrationTimer = setTimeout(() => {
-          if (!current() || !registerer.waiting) return;
-          this.replaceAgent = true;
-          this.reconnect();
-        }, 12_000);
-      } else {
-        // SIP.js drops a reply with no matching Contact without calling onReject.
-        queueMicrotask(() => {
-          if (current() && !registerer.waiting && registerer.state !== RegistererState.Registered) this.reconnect();
-        });
-      }
+      if (current()) this.awaitReply(registerer, waiting);
     });
     await ua.start();
+  }
+
+  awaitReply(registerer, waiting) {
+    const current = () => !this.closed && this.ua !== null && this.registerer === registerer;
+    clearTimeout(this.registrationTimer);
+    if (waiting) {
+      // A WebView can retain an open socket without delivering the SIP reply.
+      this.registrationTimer = setTimeout(() => {
+        if (!current() || !registerer.waiting) return;
+        this.replaceAgent = true;
+        this.reconnect();
+      }, this.retry ? 12_000 : 5_000);
+    } else {
+      // SIP.js drops a reply with no matching Contact without calling onReject.
+      queueMicrotask(() => {
+        if (current() && !registerer.waiting && registerer.state !== RegistererState.Registered) this.reconnect();
+      });
+    }
   }
 
   async register() {
@@ -271,6 +367,7 @@ export class BrowserPhone {
   registrationAccepted() {
     if (this.closed || !this.ua.isConnected()) return;
     clearTimeout(this.timer);
+    clearTimeout(this.probeTimer);
     this.timer = undefined;
     this.retry = 0;
     this.retryNotBefore = 0;
@@ -278,13 +375,21 @@ export class BrowserPhone {
     this.replaceTransport = false;
     this.replaceAgent = false;
     this.lastAccepted = Date.now();
+    if (this.config.websocketFallback) {
+      try { globalThis.localStorage?.setItem(this.routeKey, this.websocket); }
+      catch { /* The next visit starts on the secure route. */ }
+    }
     this.update({ connection: "ready", message: "" });
   }
 
   registrationRejected(status) {
     if (this.closed) return;
-    if ([401, 403, 407].includes(status)) {
+    if ([401, 403, 407].includes(status) && !this.lastAccepted && Date.now() < this.settleUntil) {
+      this.replaceTransport = true;
+      this.retryNotBefore = Date.now() + 1_500;
+    } else if ([401, 403, 407].includes(status)) {
       if ((!this.lastAccepted && !this.restoredLogin) || this.retriedRejectedRenewal) {
+        this.rejected = true;
         void this.close("The SIP server rejected this login. Try your current SIP password first. Ask your administrator to check access if it still fails.");
         return;
       }
@@ -304,7 +409,8 @@ export class BrowserPhone {
   reconnect(immediate = false) {
     if (this.closed || this.timer) return;
     const attempt = Math.min(this.retry++, retryDelays.length - 1);
-    this.update({ connection: "reconnecting", message: navigator.onLine === false ?
+    const settling = !this.lastAccepted && Date.now() < this.settleUntil;
+    this.update({ connection: settling ? "connecting" : "reconnecting", message: settling ? "Preparing your new line. This takes a few seconds." : navigator.onLine === false ?
       "Waiting for this device to reconnect to the network." : attempt >= 3 ?
         "The SIP server isn’t responding. Check that the app can reach the secure Home Assistant address and try Wi-Fi or mobile data." :
         "Trying to restore the secure SIP connection." });
@@ -320,7 +426,8 @@ export class BrowserPhone {
           this.ua = null;
           clearTimeout(this.registrationTimer);
           if (old) {
-            await old.transport.disconnect().catch(() => {});
+            // A dead socket can take seconds to close. Do not wait for it.
+            await Promise.race([old.transport.disconnect().catch(() => {}), pause(250)]);
             void old.stop().catch(() => {});
           }
           if (this.closed) return;
@@ -345,7 +452,7 @@ export class BrowserPhone {
       } finally {
         this.reconnectRunning = false;
       }
-    }, Math.max((this.retryNotBefore ?? 0) - Date.now(), immediate ? 0 : retryDelays[attempt] * (1 + Math.random() * .2)));
+    }, Math.max((this.retryNotBefore ?? 0) - Date.now(), immediate ? 0 : (settling ? 1_000 : retryDelays[attempt]) * (1 + Math.random() * .2)));
   }
 
   bind(session, phase, peer, video, options, callerName = "") {
@@ -386,7 +493,8 @@ export class BrowserPhone {
   }
 
   incoming(invitation) {
-    if (this.closed || this.connection !== "ready" || this.call) {
+    // An invitation proves the server can reach this line, even mid-renewal.
+    if (this.closed || this.call) {
       void invitation.reject({ statusCode: 486 }).catch(() => {});
       return;
     }
@@ -586,6 +694,7 @@ export class BrowserPhone {
     this.password = null;
     clearTimeout(this.timer);
     clearTimeout(this.registrationTimer);
+    clearTimeout(this.probeTimer);
     globalThis.removeEventListener("online", this.resumeNetwork);
     globalThis.removeEventListener("focus", this.resumeNetwork);
     globalThis.removeEventListener("pageshow", this.resumeNetwork);

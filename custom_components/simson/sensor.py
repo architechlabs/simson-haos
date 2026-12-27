@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
+from typing import Any
 
-from homeassistant.components.sensor import SensorEntity, SensorStateClass
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 from .coordinator import SimsonConfigEntry, SimsonCoordinator
-from .entity import SimsonEntity, workspace_device
+from .entity import RoomEntity, SimsonEntity, extension_device, workspace_device
 from .const import CONF_BROWSER_EXTENSION, CONF_BROWSER_TRANSFER_CODE, CONF_SITE_NAME, DEFAULT_BROWSER_EXTENSION
-from .model import Workspace
+from .model import Workspace, last_call_time, parse_timestamp
+from .room.manager import Room
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
@@ -23,7 +26,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry, async
         SimsonWorkspaceMetric(coordinator, "outbound_routes", lambda data: len(data.outbound_routes)),
         SimsonWorkspaceMetric(coordinator, "answered_calls", lambda data: data.summary.answered if data.summary.window_days else None),
         SimsonWorkspaceMetric(coordinator, "connected_seconds", lambda data: data.summary.connected_seconds if data.summary.window_days else None),
+        SimsonCallState(coordinator), SimsonLastCall(coordinator),
     ])
+    known: set[tuple[type, str]] = set()
+
+    def _add_new() -> None:
+        data = coordinator.data
+        wanted = [(SimsonNumber, item.id) for item in (*data.numbers, *data.whatsapp)]
+        wanted += [(SimsonLine, line["id"]) for line in data.outbound_routes]
+        wanted += [(SimsonPhoneCall, ext.id) for ext in data.extensions.values() if not ext.gateway]
+        fresh = [item for item in dict.fromkeys(wanted) if item not in known]
+        known.update(fresh)
+        if fresh:
+            async_add_entities([build(coordinator, key) for build, key in fresh])
+
+    _add_new()
+    entry.async_on_unload(coordinator.async_add_listener(_add_new))
+    entry.runtime_data.rooms.on_added(lambda room: async_add_entities([RoomCall(room)]))
 
 
 def _registered_extensions(data: Workspace) -> int | None:
@@ -120,3 +139,159 @@ class SimsonVoiceStatus(_WorkspaceSensor):
                                     if number in route["extensions"]],
                 "sip_server": sip.get("server"), "sip_port": sip.get("port"), "sip_transport": sip.get("transport"),
                 "sip_realm": sip.get("realm"), "browser_realm": browser_sip.get("realm"), "sip_wss_port": browser_sip.get("port")}
+
+
+class SimsonCallState(_WorkspaceSensor):
+    """Idle, ringing or active, with who is talking. Changes at once with live events."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["idle", "ringing", "active"]
+    _attr_icon = "mdi:phone-ring-outline"
+
+    def __init__(self, coordinator: SimsonCoordinator) -> None:
+        super().__init__(coordinator, "call_state")
+
+    @property
+    def native_value(self) -> str:
+        return self.coordinator.call_state
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        call_id, live = next(reversed(self.coordinator.live_calls.items()), (None, None))
+        caller, callee = (live.caller or {}, live.callee or {}) if live else ({}, {})
+        return {"call_id": call_id, "caller": caller.get("extension"), "caller_name": caller.get("name"),
+                "callee": callee.get("extension"), "callee_name": callee.get("name")}
+
+
+class SimsonLastCall(_WorkspaceSensor):
+    """When the newest call started, and how it went."""
+
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _attr_icon = "mdi:phone-log-outline"
+
+    def __init__(self, coordinator: SimsonCoordinator) -> None:
+        super().__init__(coordinator, "last_call")
+
+    @property
+    def native_value(self) -> datetime | None:
+        return parse_timestamp(last_call_time(self.coordinator.data.calls))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        started = last_call_time(self.coordinator.data.calls)
+        call = next((call for call in self.coordinator.data.calls.values() if started and call.started_at == started), None)
+        event = self.coordinator.last_event or {}
+        people = event if call and event.get("call_id") == call.id else {}
+        return {"result": None if call is None else "answered" if call.connected_at else "missed" if call.phase == "ended" else call.phase,
+                "duration": call.connected_seconds if call else None,
+                **{key: people.get(key) for key in ("caller_extension", "caller_name", "callee_extension", "callee_name")}}
+
+
+class SimsonNumber(_WorkspaceSensor):
+    """One phone number of the account: carrier, trunk or WhatsApp."""
+
+    def __init__(self, coordinator: SimsonCoordinator, number_id: str) -> None:
+        super().__init__(coordinator, f"number_{number_id}")
+        self._id = number_id
+        self._whatsapp = any(item.id == number_id for item in coordinator.data.whatsapp)
+        self._attr_translation_key = "whatsapp_number" if self._whatsapp else "carrier_number"
+        self._attr_translation_placeholders = {"number": self._item().number}
+        self._attr_icon = "mdi:whatsapp" if self._whatsapp else "mdi:phone-classic"
+
+    def _item(self) -> Any:
+        data = self.coordinator.data
+        return next((item for item in (data.whatsapp if self._whatsapp else data.numbers) if item.id == self._id), None)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._item() is not None
+
+    @property
+    def native_value(self) -> str | None:
+        item = self._item()
+        return item.number if item else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        item = self._item()
+        if item is None:
+            return {}
+        line = next((line for line in self.coordinator.data.outbound_routes if line["number"] == item.number), None)
+        details = {"kind": "whatsapp", "name": item.name, "calling_enabled": item.calling_enabled} if self._whatsapp else {"kind": item.source}
+        return {**details, "rings": self.coordinator.data.inbound.get(item.number, []), "outgoing_line": line["name"] if line else None}
+
+
+class SimsonLine(_WorkspaceSensor):
+    """One outgoing line, such as a trunk, a SIM gateway or a WhatsApp number."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["online", "offline", "available"]
+    _attr_icon = "mdi:phone-forward-outline"
+
+    def __init__(self, coordinator: SimsonCoordinator, line_id: str) -> None:
+        super().__init__(coordinator, f"line_{line_id}")
+        self._id = line_id
+        self._attr_translation_key = "outgoing_line"
+        self._attr_translation_placeholders = {"name": self._line()["name"]}
+
+    def _line(self) -> dict[str, Any] | None:
+        return next((line for line in self.coordinator.data.outbound_routes if line["id"] == self._id), None)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._line() is not None
+
+    @property
+    def native_value(self) -> str | None:
+        line = self._line()
+        return {True: "online", False: "offline", None: "available"}[line["online"]] if line else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        line = self._line()
+        return {"line_id": line["id"], "kind": line["kind"], "number": line["number"], "dial_code": line["prefix"], "phones": line["extensions"]} if line else {}
+
+
+class SimsonPhoneCall(SimsonEntity, SensorEntity):
+    """What one phone does right now."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["idle", "calling", "ringing", "in_call"]
+    _attr_translation_key = "phone_call"
+    _attr_icon = "mdi:phone-in-talk-outline"
+
+    def __init__(self, coordinator: SimsonCoordinator, extension_id: str) -> None:
+        super().__init__(coordinator)
+        self._id = extension_id
+        self._attr_unique_id = f"{extension_id}_call_state"
+        self._attr_device_info = extension_device(coordinator, coordinator.data.extensions[extension_id])
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._id in self.coordinator.data.extensions
+
+    @property
+    def native_value(self) -> str | None:
+        phone = self.coordinator.data.extensions.get(self._id)
+        return self.coordinator.phone_state(phone.extension) if phone else None
+
+
+class RoomCall(RoomEntity, SensorEntity):
+    """The call of a room."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["idle", "calling", "ringing", "connecting", "active", "offline"]
+    _attr_icon = "mdi:phone-in-talk-outline"
+
+    def __init__(self, room: Room) -> None:
+        super().__init__(room, "call")
+
+    @property
+    def native_value(self) -> str:
+        status = self.room.status
+        return status.call if self.room.ready or status.call != "idle" else "offline"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        shown = self.room.describe()
+        return {"simson_room": self.room.id, **{key: shown[key] for key in ("extension", "peer", "peer_name", "outgoing", "receiving_video", "sending_video", "problem")}}

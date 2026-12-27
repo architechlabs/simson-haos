@@ -16,7 +16,7 @@ from homeassistant.helpers.selector import SelectOptionDict, SelectSelector, Sel
 from .api import SimsonApi, SimsonError
 from .const import (
     API_BASE, CONF_BROWSER_EXTENSION, CONF_BROWSER_TRANSFER_CODE, CONF_DEFAULT_EXTENSION, CONF_SCAN_ACTIVE, CONF_SCAN_IDLE,
-    CONF_SITE_ID, CONF_SITE_NAME, CONF_TENANT_ID, CONF_TENANT_NAME, DEFAULT_BROWSER_EXTENSION, DOMAIN,
+    CONF_SELF_SETUP, CONF_SITE_ID, CONF_SITE_NAME, CONF_TENANT_ID, CONF_TENANT_NAME, DEFAULT_BROWSER_EXTENSION, DOMAIN,
 )
 from .oauth import SimsonOAuth2Implementation
 
@@ -27,6 +27,7 @@ _CALL_SETTINGS = (
     CONF_DEFAULT_EXTENSION,
     CONF_SCAN_IDLE,
     CONF_SCAN_ACTIVE,
+    CONF_SELF_SETUP,
 )
 
 
@@ -45,6 +46,7 @@ class SimsonOptionsFlow(OptionsFlow):
             options.update({key: user_input[key] for key in _CALL_SETTINGS if user_input.get(key) not in (None, "")})
             return self.async_create_entry(data=options)
         schema = vol.Schema({
+            vol.Required(CONF_SELF_SETUP, default=current.get(CONF_SELF_SETUP, True)): bool,
             vol.Required(CONF_BROWSER_EXTENSION, default=current.get(CONF_BROWSER_EXTENSION, DEFAULT_BROWSER_EXTENSION)):
                 vol.All(str, vol.Match(r"^[1-9][0-9]{1,7}$")),
             vol.Optional(CONF_BROWSER_TRANSFER_CODE, description={"suggested_value": current.get(CONF_BROWSER_TRANSFER_CODE, "")}):

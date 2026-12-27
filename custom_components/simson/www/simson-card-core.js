@@ -4,6 +4,8 @@
 // belong to the global runtime (window.simson), so they keep working on any
 // dashboard, panel or custom page. The card only asks for them.
 
+import { askPermissions, connectDevice, deviceId, forgetStart, mayRepair, rememberStart, savedStart } from "./device.js";
+
 const STYLE = `
 :host{display:block}
 *{box-sizing:border-box}
@@ -36,6 +38,8 @@ button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid 
 .empty{margin:0;padding:18px;border-radius:14px;text-align:center;color:var(--secondary-text-color);background:var(--secondary-background-color)}
 .note{margin:0;font-size:13px;color:var(--secondary-text-color)}
 .setup{display:grid;gap:8px}.setup a{justify-self:start;color:var(--primary-color);font-weight:600;padding-block:8px}
+.setup button.go{justify-self:stretch;min-height:52px;font-size:16px}
+.setup button.other{justify-self:start;min-height:40px;padding:0 4px;background:none;color:var(--primary-color);font-size:14px}
 .setup .line{font-size:12px;color:var(--secondary-text-color)}.setup .settings{display:flex;flex-wrap:wrap;gap:0 16px}
 .history{margin:0;padding:0;list-style:none}.history li{display:flex;justify-content:space-between;gap:8px;padding:10px 0;border-block-end:1px solid var(--divider-color)}
 .error,.ok{padding:10px 14px;border-radius:12px;font-size:13px}
@@ -59,11 +63,18 @@ const extensionPattern = /^[1-9][0-9]{1,7}$/;
 // Each visible card and the global incoming popup share a single in-flight
 // permission check. Never carry an assignment across HA connections or users.
 const lineRequests = new WeakMap();
-function requestLines(connection,key,siteId){
+function requestLines(connection,key,siteId,entryId){
   let requests=lineRequests.get(connection);
   if(!requests){requests=new Map();lineRequests.set(connection,requests)}
   if(requests.has(key))return requests.get(key);
-  const promise=connection.sendMessagePromise({type:"simson_v2/my_calls",site_id:siteId});
+  // The device's own line, and the lines that the optional companion assigned.
+  const own=entryId?Promise.race([connection.sendMessagePromise({type:"simson/my_lines",config_entry_id:entryId}).catch(()=>null),
+    new Promise(resolve=>setTimeout(resolve,1500,null))]):Promise.resolve(null);
+  const assigned=connection.sendMessagePromise({type:"simson_v2/my_calls",site_id:siteId}).then(value=>({...value,companion:true}),error=>{
+    if(["unknown_command","not_found"].includes(error?.code))return {calls:[],extensions:null,companion:false};
+    throw error;
+  });
+  const promise=Promise.all([assigned,own]).then(([value,mine])=>({...value,mine}));
   requests.set(key,promise);
   const finish=()=>{if(requests.get(key)===promise)requests.delete(key)};
   promise.then(finish,finish);
@@ -77,6 +88,24 @@ if (release) browserBundle.searchParams.set("v", release);
 
 export async function warmBrowserPhone() {
   (await import(browserBundle.href)).preparePhone?.();
+}
+
+// Called while the page loads. The phone registers at the same time as Home
+// Assistant connects, and closes again if someone else is signed in.
+export async function startEarlyPhone() {
+  const saved = savedStart();
+  if (!saved || !window.isSecureContext) return;
+  const phone = (await import(browserBundle.href)).startPhone?.(saved);
+  if (!phone) return;
+  const begin = Date.now();
+  const check = () => {
+    const user = document.querySelector("home-assistant")?.hass?.user?.id;
+    const waited = Date.now() - begin;
+    if (phone.group.listeners.size) return;
+    if (user && user !== saved.user || waited > (user ? 30_000 : 20_000)) phone.drop();
+    else setTimeout(check, 500);
+  };
+  setTimeout(check, 500);
 }
 
 export async function browserCallAction(action, options) {
@@ -146,7 +175,9 @@ class SimsonCardImpl extends HTMLElement {
     this._unmount = null;
     this._slot = null;
     this._syncBrowserLine = (event) => {
-      if (this._linePreference && (event.detail ?? event.key) === this._linePreference) this._scheduleInventoryRefresh();
+      if (this._choosing || !this._linePreference || (event.detail ?? event.key) !== this._linePreference) return;
+      if (!this._settingUp) this._lineLookup = null; // Another card may just have made this device's line.
+      this._scheduleInventoryRefresh();
     };
   }
 
@@ -197,7 +228,7 @@ class SimsonCardImpl extends HTMLElement {
   }
 
   _hasPhoneControls() { return ["combined", "dialer", "phones"].includes(this._view); }
-  releasePhone() { this._browserCard?.releaseLine(); }
+  releasePhone() { this._browserCard?.releaseLine(); forgetStart(); }
   _usesBrowser() {
     if (this._view === "live") {
       const locations = inventory(this._hass?.states).locations;
@@ -311,82 +342,16 @@ class SimsonCardImpl extends HTMLElement {
         this._lookupBrowserLines(site, key, connection);
       }
       const lookup = connection?.sendMessagePromise && this._lineLookup?.key === key ? this._lineLookup : null;
-      if (lookup && !lookup.done) {
+      const start = savedStart();
+      if (lookup && !lookup.done && !this._browserCard && !this._config.incoming_only && start?.user === this._hass.user?.id && start.config.site_id === site.site_id) {
+        // Show the phone this browser used last while the assignment is checked.
+        config = { ...start.config, title: this._config.title || start.config.title };
+      } else if (lookup && !lookup.done) {
         if (!this._browserCard) this._browserSetup("Finding your Simson extension…");
         return;
       }
-      if (lookup?.error) {
-        if (!this._browserCard) this._browserSetup("Couldn’t load your Simson extensions.", {
-          retry: () => { this._lookupBrowserLines(site, key, connection); this._renderBrowserPhone(); },
-        });
-        return;
-      }
-      const user = this._hass.user;
-      const admin = user?.is_admin === true;
-      const screenLine = site.browser_extension;
-      const available = new Set(phones.map(phone => phone.number));
-      if (site.browser_endpoint_ready && extensionPattern.test(screenLine)) available.add(screenLine);
-      const assigned = lookup?.extensions?.filter(number => available.has(number));
-      const incoming = assigned?.includes(lookup.incomingExtension) ? lookup.incomingExtension : null;
-      if (this._config.incoming_only && !incoming) {
-        this._browserSetup("");
-        return;
-      }
-      const allowed = incoming ? [incoming] : admin ? [...available] : assigned;
-      const preference = user?.id && `simson.extension:${JSON.stringify([site.site_id || site.config_entry_id, user.id])}`;
-      this._linePreference = preference;
-      const saved = preference && (savedBrowserLine(preference) || (this._localLine?.[0] === preference ? this._localLine[1] : null));
-      const select = (number) => {
-        if (!allowed?.includes(number) || this._linePreference !== preference) return false;
-        this._localLine = [preference, number];
-        if (preference) saveBrowserLine(preference, number);
-        this._renderBrowserPhone();
-        return this._browserCard?.config?.extension === number;
-      };
-      let extension = incoming || (allowed?.includes(saved) ? saved : null);
-      if (!extension && assigned?.length === 1) extension = assigned[0];
-      if (!extension && admin) extension = available.has(screenLine) ? screenLine : allowed[0];
-      if (!extension && !allowed) extension = screenLine;
-      if (!extension && allowed) {
-        this._browserCard?.releaseLine?.();
-        if (allowed.length) {
-          const selector = el("select", { "aria-label": "Your Simson extension", onchange: (event) => select(event.target.value) },
-            el("option", { value: "" }, "Choose your extension"), allowed.map(number => el("option", { value: number }, `Extension ${number}`)));
-          this._browserSetup("Choose which of your assigned lines to use on this device.", { selector });
-        } else if (admin && screenLine) {
-          this._browserSetup(`Extension ${screenLine} is waiting for an administrator to assign this screen a line.`, {
-            extension: screenLine, needsSettings: true, href: window.isSecureContext ? null : secureDashboard(site.home_assistant_https_url),
-          });
-        } else {
-          this._browserSetup(admin ? "Add a SIP extension for this location to connect this device." :
-            "Ask your Simson administrator to assign a line to your Home Assistant account.", { needsSettings: admin });
-        }
-        return;
-      }
-      if (!extension) {
-        this._browserSetup("Set the extension for this screen in Simson integration settings.", { needsSettings: true });
-        return;
-      }
-      const phone = phones.find(item => item.number === extension);
-      const endpointReady = phone || extension === site.browser_extension && site.browser_endpoint_ready;
-      const realm = site.browser_realm || site.sip_realm;
-      if (!endpointReady || !site.sip_wss_port || !realm) {
-        const unassigned = !endpointReady;
-        if (!unassigned && this._browserCard) return;
-        const message = unassigned
-          ? `Extension ${extension} is waiting for an administrator to assign this screen a line.`
-          : "The Simson voice service hasn’t announced a secure browser connection for this location.";
-        const href = window.isSecureContext ? null : secureDashboard(site.home_assistant_https_url);
-        this._browserSetup(message, { extension, href, needsSettings: unassigned });
-        return;
-      }
-      config = { extension, realm, registration_realm: phone?.registrationRealm || (extension === site.browser_extension ? site.browser_registration_realm : null) || realm,
-        websocket: `wss://${realm}:${site.sip_wss_port}`,
-        site_id: site.site_id, keep_connected: true, video_enabled: phone ? phone.video : site.browser_video === true,
-        transfer_code: site.browser_transfer_code || "", title: this._config.title || "Simson phone" };
-      this._lineSelection = allowed?.length ? { allowed, select, remember: number => {
-        if (number === extension && preference && !incoming && !savedBrowserLine(preference)) saveBrowserLine(preference, number);
-      } } : null;
+      config ??= this._assignedLine({ site, phones, connection, key, lookup });
+      if (!config) return;
     }
     if (!window.isSecureContext) {
       const href = secureDashboard(site?.home_assistant_https_url);
@@ -407,11 +372,191 @@ class SimsonCardImpl extends HTMLElement {
       this._browserCard.hass = this._hass;
       this._browserCard.directoryData = directory;
       this._browserCard.lineSelection = this._lineSelection;
+      this._attachPhone();
       return;
     }
     if (this._browserKey !== key) this._browserFailed = false;
     this._browserKey = key;
     if (!this._browserLoading && !this._browserFailed) void this._loadBrowserPhone(config, key, directory);
+  }
+
+  // Decide which line this browser uses. Shows what is missing and returns nothing when there is none.
+  _assignedLine({ site, phones, connection, key, lookup }) {
+    if (lookup?.error) {
+      if (!this._browserCard) this._browserSetup("Couldn’t load your Simson extensions.", {
+        retry: () => { this._lookupBrowserLines(site, key, connection); this._renderBrowserPhone(); },
+      });
+      return;
+    }
+    const user = this._hass.user;
+    const admin = user?.is_admin === true;
+    const screenLine = site.browser_extension;
+    const available = new Set(phones.map(phone => phone.number));
+    if (site.browser_endpoint_ready && extensionPattern.test(screenLine)) available.add(screenLine);
+    const assigned = lookup?.extensions?.filter(number => available.has(number));
+    const params = new URLSearchParams(location.search);
+    const mine = lookup?.mine;
+    const device = this._hass.user?.id && deviceId(this._hass.user.id);
+    const own = mine?.lines?.find(item => item.device_id === device)?.extension;
+    if (own) available.add(own);
+    const incoming = assigned?.includes(lookup.incomingExtension) ? lookup.incomingExtension :
+      own && params.get("simson_site") === site.site_id && params.get("simson_extension") === own ? own : null;
+    if (this._config.incoming_only && !incoming) {
+      this._browserSetup("");
+      return;
+    }
+    const lines = incoming ? [incoming] : admin ? [...available] : assigned;
+    const allowed = own && lines && !lines.includes(own) && !incoming ? [own, ...lines] : own && !lines ? [own] : lines;
+    const preference = user?.id && `simson.extension:${JSON.stringify([site.site_id || site.config_entry_id, user.id])}`;
+    this._linePreference = preference;
+    const saved = preference && (savedBrowserLine(preference) || (this._localLine?.[0] === preference ? this._localLine[1] : null));
+    const select = (number) => {
+      if (!allowed?.includes(number) || this._linePreference !== preference) return false;
+      this._localLine = [preference, number];
+      this._choosing = true;  // This card already knows. The others look again.
+      try { if (preference) saveBrowserLine(preference, number); } finally { this._choosing = false; }
+      this._renderBrowserPhone();
+      return this._browserCard?.config?.extension === number;
+    };
+    let extension = incoming || (allowed?.includes(saved) ? saved : null);
+    if (!extension && !incoming && own && !this._existing) extension = own;
+    const fresh = this._fresh?.extension;
+    if (fresh) extension = fresh;
+    this._setupContext = { site, connection, preference };
+    if (!extension && mine?.allowed && (mine.can_connect || admin) && !this._existing && window.isSecureContext) {
+      this._deviceSetup(allowed ? allowed.length > 0 : site.browser_endpoint_ready);
+      return;
+    }
+    if (!extension && assigned?.length === 1) extension = assigned[0];
+    if (!extension && admin) extension = available.has(screenLine) ? screenLine : allowed[0];
+    if (!extension && !allowed) extension = screenLine;
+    if (!extension && allowed) {
+      this._browserCard?.releaseLine?.();
+      if (allowed.length) {
+        const selector = el("select", { "aria-label": "Your Simson extension", onchange: (event) => select(event.target.value) },
+          el("option", { value: "" }, "Choose your extension"), allowed.map(number => el("option", { value: number }, `Extension ${number}`)));
+        this._browserSetup("Choose which of your assigned lines to use on this device.", { selector });
+      } else if (admin && screenLine) {
+        this._browserSetup(`Extension ${screenLine} is waiting for an administrator to assign this screen a line.`, {
+          extension: screenLine, needsSettings: true, href: window.isSecureContext ? null : secureDashboard(site.home_assistant_https_url),
+        });
+      } else {
+        this._browserSetup(admin ? "Add a SIP extension for this location to connect this device." :
+          "Ask your Simson administrator to assign a line to your Home Assistant account.", { needsSettings: admin });
+      }
+      return;
+    }
+    if (!extension) {
+      this._browserSetup("Set the extension for this screen in Simson integration settings.", { needsSettings: true });
+      return;
+    }
+    const phone = phones.find(item => item.number === extension);
+    if (!phone && extension === own || !phone && extension === fresh) {
+      // Home Assistant learns about a new line a moment after Simson made it.
+      if (!this._browserCard) this._browserSetup("Preparing your new line…", { extension });
+      return;
+    }
+    const endpointReady = phone || extension === site.browser_extension && site.browser_endpoint_ready;
+    const realm = site.browser_realm || site.sip_realm;
+    if (!endpointReady || !site.sip_wss_port || !realm) {
+      const unassigned = !endpointReady;
+      if (!unassigned && this._browserCard) return;
+      const message = unassigned
+        ? `Extension ${extension} is waiting for an administrator to assign this screen a line.`
+        : "The Simson voice service hasn’t announced a secure browser connection for this location.";
+      const href = window.isSecureContext ? null : secureDashboard(site.home_assistant_https_url);
+      this._browserSetup(message, { extension, href, needsSettings: unassigned });
+      return;
+    }
+    const config = { extension, realm, registration_realm: phone?.registrationRealm || (extension === site.browser_extension ? site.browser_registration_realm : null) || realm,
+      websocket: `wss://${realm}:${site.sip_wss_port}`,
+      site_id: site.site_id, config_entry_id: site.config_entry_id, keep_connected: true, video_enabled: phone ? phone.video : site.browser_video === true,
+      transfer_code: site.browser_transfer_code || "", title: this._config.title || "Simson phone" };
+    this._lineSelection = allowed?.length ? { allowed, select, remember: number => {
+      if (number === extension && preference && !incoming && !savedBrowserLine(preference)) saveBrowserLine(preference, number);
+    } } : null;
+    this._rememberStart = incoming ? null : () => rememberStart(user?.id, config);
+    this._companion = lookup ? lookup.companion : undefined;
+    this._ownLine = own === extension || fresh === extension;
+    return config;
+  }
+
+  // Give a new line its password, and keep an existing one working by itself.
+  _attachPhone() {
+    const card = this._browserCard;
+    if (!card) return;
+    card.companion = this._companion;
+    card.onready = this._rememberStart;
+    card.onrejected = this._ownLine ? () => void this._repair() : null;
+    card.onsetup = this._ownLine ? () => void this._setUpDevice() : null;
+    if (this._fresh && card.config?.extension === this._fresh.extension) {
+      const { password } = this._fresh;
+      this._fresh = null;
+      void card.connectFresh?.(password);
+    }
+  }
+
+  async _repair() {
+    const { site, connection } = this._setupContext ?? {};
+    const user = this._hass?.user?.id;
+    if (!site || !user || !mayRepair(user)) return;
+    try {
+      const { extension, password } = await connectDevice(connection, site.config_entry_id, user);
+      if (this._browserCard?.config?.extension === extension) await this._browserCard.connectFresh(password);
+    } catch (error) {
+      console.warn("[Simson] This device could not renew its line", error?.message);
+    }
+  }
+
+  // One tap: allow the microphone, camera and notifications, get a line, connect.
+  async _setUpDevice() {
+    const { site, connection, preference } = this._setupContext;
+    if (this._settingUp) return;
+    // A sign-in from before this feature gets its explanation first, not permission questions.
+    const permissions = this._lineLookup?.mine?.can_connect === false ? null : askPermissions({ camera: true });
+    const show = (state) => {
+      this._settingUp = state;
+      this._browserCard?.report?.(state || this._setupError);
+      this._renderBrowserPhone();
+    };
+    show("Allow the microphone, camera and notifications when asked.");
+    try {
+      const granted = await permissions;
+      if (granted && granted.microphone !== "granted") {
+        throw new Error(granted.microphone === "missing" ? "This device has no microphone. Connect one and try again." :
+          "The microphone is blocked. Allow it for Home Assistant in the settings of this browser or app, then try again.");
+      }
+      show("Getting a line for this device…");
+      const { extension, password } = await connectDevice(connection, site.config_entry_id, this._hass.user.id);
+      this._fresh = { extension, password };
+      this._localLine = [preference, extension];
+      saveBrowserLine(preference, extension);
+      this._setupError = "";
+      this._lineLookup = null;
+    } catch (error) {
+      this._setupError = error?.message || "This device could not be set up. Try again.";
+      this._setupSignIn = error?.code === "sign_in";
+    }
+    show("");
+  }
+
+  _deviceSetup(hasLines) {
+    if (this._view === "popup") { this._browserSetup(""); return; }
+    void warmBrowserPhone().catch(() => {});
+    const key = JSON.stringify(["device", this._settingUp, this._setupError, hasLines]);
+    if (this._setupMessage === key && this.shadowRoot.querySelector(".setup")) return;
+    this._browserCard = null;
+    this._browserKey = null;
+    this._setupMessage = key;
+    this.shadowRoot.replaceChildren(el("style", {}, STYLE), el("ha-card", { class: "card setup" },
+      el("div", { class: "identity" }, this.brandImage?.(), el("h2", {}, this._config.title || "Use this device as a phone")),
+      el("p", { class: "note" }, "Allow the microphone, camera and notifications when asked. There is no password to type."),
+      this._setupError && el("div", { class: "error", role: "alert" }, this._setupError),
+      this._setupError && this._setupSignIn && this._hass.user?.is_admin && el("a", { href: "/config/integrations/integration/simson" }, "Open the Simson integration"),
+      el("button", { class: "go", type: "button", disabled: Boolean(this._settingUp), onclick: () => void this._setUpDevice() },
+        this._settingUp ? "Setting up…" : this._setupError ? "Try again" : "Set up this device"),
+      this._settingUp ? el("p", { class: "note", role: "status" }, this._settingUp) :
+        hasLines && el("button", { class: "other", type: "button", onclick: () => { this._existing = true; this._renderBrowserPhone(); } }, "Use an existing extension instead")));
   }
 
   _lookupBrowserLines(site, key, connection) {
@@ -422,7 +567,10 @@ class SimsonCardImpl extends HTMLElement {
       if (this._lineLookup === lookup && this.isConnected) this._renderBrowserPhone();
     };
     lookup.timer = setTimeout(() => { lookup.done = true; lookup.error = true; render(); }, 2_500);
-    requestLines(connection,key,site.site_id).then(({ calls, extensions }) => {
+    requestLines(connection,key,site.site_id,site.config_entry_id).then(({ calls, extensions, companion, mine }) => {
+      lookup.companion = companion;
+      lookup.mine = mine;
+      if (!companion && extensions === null) { lookup.error = false; return; }
       if (!Array.isArray(extensions)) throw new Error("Invalid Simson assignment response");
       const assigned = [...new Set(extensions.filter(number => typeof number === "string" && extensionPattern.test(number)))];
       const params = new URLSearchParams(location.search);
@@ -431,9 +579,8 @@ class SimsonCardImpl extends HTMLElement {
       lookup.extensions = assigned;
       lookup.incomingExtension = assigned.find(number => number === match?.extension);
       lookup.error = false;
-    }).catch(error => {
-      // A legacy installation without the optional companion uses the configured screen extension.
-      lookup.error = !["unknown_command", "not_found"].includes(error?.code);
+    }).catch(() => {
+      lookup.error = true;
     }).finally(() => {
       clearTimeout(lookup.timer);
       lookup.done = true;
@@ -490,6 +637,7 @@ class SimsonCardImpl extends HTMLElement {
       card.lineSelection = this._lineSelection;
       this._browserCard = card;
       this.shadowRoot.replaceChildren(card);
+      this._attachPhone();
     } catch (error) {
       if (key !== this._browserKey) return;
       this._browserFailed = true;

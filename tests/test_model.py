@@ -22,7 +22,8 @@ def test_browser_outbound_directory_preserves_source_entitlements():
         {"id": "airtel", "number": "+911244699250", "airtel": {"gateway_configured": True, "access_code": "*869250"}},
         {"id": "unused", "number": "+911244699251", "airtel": {"gateway_configured": False, "access_code": "*869251"}},
     ])
-    assert model.outbound_routes(snapshot, extensions, numbers) == [
+    keys = ("id", "name", "prefix", "extensions")
+    assert [{key: route[key] for key in keys} for route in model.outbound_routes(snapshot, extensions, numbers)] == [
         {"id": "airtel", "name": "Airtel · 9250", "prefix": "*869250", "extensions": ["100"]},
         {"id": "whatsapp", "name": "WhatsApp", "prefix": "*833", "extensions": ["100"]},
     ]

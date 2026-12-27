@@ -137,18 +137,23 @@ def check_managed_registration(page, origin):
     page.get_by_label("Ring for incoming calls").uncheck()
     page.get_by_label("Remember on this browser").check()
     page.get_by_role("button", name="Connect", exact=True).click()
+    page.get_by_role("button", name="Phone settings").click(timeout=12_000)
     expect(page.get_by_role("button", name="Disconnect and forget")).to_be_visible(timeout=12_000)
     page.evaluate("""() => {
-        const card = document.querySelector('simson-v2-call-card');
+        const card = document.createElement('simson-v2-people-card');
         card.hass = {user: {id: 'fixture-user'}, connection: {sendMessagePromise: async (request) => {
-            if (request.type !== 'simson_v2/people' || request.extension !== '1040') throw Error('Unexpected roster request');
+            if (request.type !== 'simson_v2/people') return {};
+            if (request.extension !== '1040') throw Error('Unexpected roster request');
             return {people: [{name:'Reception',extension:'100', video:true}, {name:'Audio desk',extension:'1042',video:false}]};
         }}};
+        card.setConfig({realm: 'voice.fixture.invalid', websocket: 'wss://voice.fixture.invalid:17443',
+            extension: '1040', site_id: '33333333-3333-4333-8333-333333333333', keep_connected: true});
+        document.querySelector('main').append(card);
     }""")
-    page.locator("#people summary").click()
     expect(page.get_by_role("button", name="Call Reception, extension 100, with video")).to_be_visible()
     expect(page.get_by_role("button", name="Call Audio desk, extension 1042, with audio")).to_be_visible()
     expect(page.get_by_role("button", name="Call Audio desk, extension 1042, with video")).to_have_count(0)
+    page.evaluate("document.querySelector('simson-v2-people-card').remove()")
     ready_again = """(at) => {
         const phone = document.querySelector('simson-v2-call-card').phone;
         return phone?.lastAccepted > at && phone.connection === 'ready';
@@ -159,7 +164,8 @@ def check_managed_registration(page, origin):
     accepted = page.evaluate("document.querySelector('simson-v2-call-card').phone.lastAccepted")
     page.evaluate("""async () => {
         const phone = document.querySelector('simson-v2-call-card').phone;
-        await phone.ua.transport.disconnect();
+        // The phone reconnects at once, which cuts the closing short.
+        await phone.ua.transport.disconnect().catch(() => {});
     }""")
     page.wait_for_function(ready_again, arg=accepted, timeout=10_000)
 
@@ -197,6 +203,7 @@ def check_managed_registration(page, origin):
     other.wait_for_function("window.previousPhone?.closed === true")
     open_card(other)
     expect(other.locator("#state")).to_have_text("Ready", timeout=12_000)
+    other.get_by_role("button", name="Phone settings").click()
     other.get_by_role("button", name="Disconnect and forget").click()
     expect(other.locator("#state")).to_have_text("Disconnected", timeout=10_000)
     open_card(other)
@@ -249,7 +256,7 @@ def main():
             configure(first, origin, "1040", "100", ["dialer", "contacts", "controls", "video"])
             controls = first.locator("simson-v2-controls-card")
             dialer = first.locator("simson-v2-dialer-card")
-            dialer.get_by_label("Extension or dial code", exact=True).fill("100")
+            dialer.get_by_label("Name or number", exact=True).fill("100")
             first.get_by_role("button", name="Audio call").click()
             expect(controls.locator("#call-phase")).to_have_text("Ringing", timeout=10_000)
             first.wait_for_timeout(1_500)
@@ -268,7 +275,7 @@ def main():
                 return new Set(cards.map(card => card.phone)).size === 1;
             }""")
 
-            dialer.get_by_label("Extension or dial code", exact=True).fill("100")
+            dialer.get_by_label("Name or number", exact=True).fill("100")
             first.get_by_role("button", name="Audio call").click()
             expect(second.locator("#call-phase")).to_have_text("Incoming call", timeout=10_000)
             second.get_by_role("button", name="Answer", exact=True).click()
@@ -277,6 +284,7 @@ def main():
             expect_media(second, video=False)
             first.get_by_role("button", name="Mute", exact=True).click()
             expect(first.get_by_role("button", name="Unmute")).to_have_attribute("aria-pressed", "true")
+            first.get_by_role("button", name="More", exact=True).click()
             first.get_by_role("button", name="Mute speaker", exact=True).click()
             expect(first.get_by_role("button", name="Unmute speaker", exact=True)).to_have_attribute("aria-pressed", "true")
             assert first.locator("simson-v2-video-card #remote-audio").evaluate("(player) => player.muted")
@@ -288,7 +296,7 @@ def main():
 
             if args.native_doorphone:
                 for video, label in ((False, "Audio call"), (True, "Video call")):
-                    dialer.get_by_label("Extension or dial code", exact=True).fill("1042")
+                    dialer.get_by_label("Name or number", exact=True).fill("1042")
                     first.get_by_role("button", name=label, exact=True).click()
                     expect(controls.locator("#call-phase")).to_have_text("In call", timeout=10_000)
                     expect_media(first, video=video)
@@ -303,8 +311,9 @@ def main():
             second.get_by_role("button", name="End call").click()
             expect(dialer.locator("#dial")).to_be_visible()
 
-            second.get_by_label("Extension or dial code", exact=True).fill("1040")
-            second.get_by_label("Share my camera on video calls").check()
+            second.get_by_label("Name or number", exact=True).fill("1040")
+            second.get_by_role("button", name="Phone settings").click()
+            second.get_by_label("Send my camera on video calls").check()
             second.get_by_role("button", name="Video call", exact=True).click()
             expect(controls.locator("#call-phase")).to_have_text("Incoming call", timeout=10_000)
             first.get_by_role("button", name="Answer with camera", exact=True).click()
@@ -327,6 +336,8 @@ def main():
             expect(second.locator("#dial")).to_be_visible()
             assert len(first_sockets) == 1
             for page, count in ((first, 4), (second, 1)):
+                if not page.get_by_role("button", name="Disconnect", exact=True).is_visible():
+                    page.get_by_role("button", name="Phone settings").first.click()
                 page.get_by_role("button", name="Disconnect", exact=True).click()
                 expect(page.locator("#state")).to_have_text(["Disconnected"] * count)
             if args.carrier_signal:

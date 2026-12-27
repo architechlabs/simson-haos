@@ -26,14 +26,18 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: SimsonC
         }
     return {
         "entry": async_redact_data(dict(entry.data), REDACT),
-        "options": async_redact_data(dict(entry.options), REDACT | {"routes"}),
+        "options": async_redact_data(dict(entry.options), REDACT | {"routes", "device_lines", "call_target"}),
         "notifications": notifications,
+        "rooms": [{"line": shown["line"], "call": shown["call"], "problem": shown["problem"], "video": shown["send_video"], "auto_answer": shown["auto_answer"]}
+                  for shown in (room.describe() for room in entry.runtime_data.rooms.rooms.values())],
         "workspace": {
             "presence_state": data.presence_state,
             "phones": len([ext for ext in data.extensions.values() if not ext.gateway]),
             "phones_online": len([ext for ext in data.extensions.values() if ext.online]),
             "presets": len(data.automations),
             "numbers": len(data.numbers),
+            "whatsapp_numbers": len(data.whatsapp),
+            "outgoing_lines": len(data.outbound_routes),
             "active_calls": data.active_calls,
             "calls_seen": data.total_calls,
         },

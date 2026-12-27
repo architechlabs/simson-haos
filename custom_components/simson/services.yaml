@@ -19,7 +19,7 @@ call:
       selector:
         number:
           min: 10
-          max: 120
+          max: 60
           unit_of_measurement: s
     config_entry_id:
       selector:
@@ -55,7 +55,7 @@ call_extension:
       selector:
         number:
           min: 10
-          max: 120
+          max: 60
           unit_of_measurement: s
     config_entry_id:
       selector:
@@ -106,6 +106,125 @@ get_targets:
   name: Get Simson call targets
   description: List enabled extensions, phone groups, presets and outbound dial codes with their permitted source extensions at one location.
   fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+call_number:
+  fields:
+    number:
+      required: true
+      example: "+919876543210"
+      selector:
+        text:
+    line:
+      example: Office trunk
+      selector:
+        text:
+    from_extension:
+      example: "1201"
+      selector:
+        text:
+    video:
+      default: false
+      selector:
+        boolean:
+    timeout:
+      selector:
+        number:
+          min: 10
+          max: 60
+          unit_of_measurement: s
+    delay:
+      selector:
+        number:
+          min: 0
+          max: 300
+          unit_of_measurement: s
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+hangup_all:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+start_room_call:
+  fields:
+    room:
+      example: Living room
+      selector:
+        text:
+    to:
+      example: "1202"
+      selector:
+        text:
+    camera:
+      selector:
+        entity:
+          domain: camera
+    microphone:
+      example: camera
+      selector:
+        text:
+    speaker:
+      example: media_player.kitchen
+      selector:
+        text:
+    screen:
+      example: media_player.living_room_tv
+      selector:
+        text:
+    video:
+      selector:
+        boolean:
+    timeout:
+      selector:
+        number:
+          min: 10
+          max: 60
+          unit_of_measurement: s
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+answer_room_call:
+  fields:
+    room:
+      example: Living room
+      selector:
+        text:
+    camera:
+      selector:
+        entity:
+          domain: camera
+    microphone:
+      example: camera
+      selector:
+        text:
+    speaker:
+      example: media_player.kitchen
+      selector:
+        text:
+    screen:
+      example: media_player.living_room_tv
+      selector:
+        text:
+    video:
+      selector:
+        boolean:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+end_room_call:
+  fields:
+    room:
+      example: Living room
+      selector:
+        text:
     config_entry_id:
       selector:
         config_entry:

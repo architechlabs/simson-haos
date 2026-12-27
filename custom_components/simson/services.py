@@ -6,32 +6,50 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
-from .api import SimsonCallBridgeUnavailable, SimsonConflict, SimsonError, SimsonNotFound, SimsonPermissionError, SimsonPlanError
+from .api import SimsonError
+from .calling import explain
 from .const import (
     DOMAIN,
+    MAX_CALL_DELAY,
+    MAX_RING_TIME,
+    SERVICE_ANSWER_ROOM,
     SERVICE_CALL,
     SERVICE_CALL_EXTENSION,
+    SERVICE_CALL_NUMBER,
+    SERVICE_END_ROOM,
     SERVICE_GET_EXTENSIONS,
     SERVICE_GET_HISTORY,
     SERVICE_GET_NUMBERS,
     SERVICE_GET_PRESETS,
     SERVICE_HANGUP,
+    SERVICE_HANGUP_ALL,
     SERVICE_RUN_PRESET,
+    SERVICE_START_ROOM,
 )
 from .coordinator import SimsonConfigEntry
 from .model import history_rows
 from .resolve import ResolveError, default_caller, find_automation, plan_call, runnable
 
 
+# Simson rings for at most a minute. Older scripts may ask for two.
+_RING = vol.All(vol.Range(min=10, max=120), lambda seconds: min(seconds, MAX_RING_TIME))
 _TARGET = {vol.Optional("config_entry_id"): cv.string}
-CALL_SCHEMA = vol.Schema({**_TARGET, vol.Required("from_extension"): cv.string, vol.Required("to_extension"): cv.string, vol.Optional("video", default=False): cv.boolean, vol.Optional("timeout", default=30): vol.All(vol.Coerce(int), vol.Range(min=10, max=120))})
+CALL_SCHEMA = vol.Schema({**_TARGET, vol.Required("from_extension"): cv.string, vol.Required("to_extension"): cv.string, vol.Optional("video", default=False): cv.boolean, vol.Optional("timeout", default=30): vol.All(vol.Coerce(int), _RING)})
 HANGUP_SCHEMA = vol.Schema({**_TARGET, vol.Required("call_id"): cv.string})
-CALL_EXTENSION_SCHEMA = vol.Schema({**_TARGET, vol.Required("to_extension"): cv.string, vol.Optional("from_extension"): cv.string, vol.Optional("video", default=False): cv.boolean, vol.Optional("timeout", default=30): vol.All(vol.Coerce(int), vol.Range(min=10, max=120))})
+CALL_EXTENSION_SCHEMA = vol.Schema({**_TARGET, vol.Required("to_extension"): cv.string, vol.Optional("from_extension"): cv.string, vol.Optional("video", default=False): cv.boolean, vol.Optional("timeout", default=30): vol.All(vol.Coerce(int), _RING)})
 HISTORY_SCHEMA = vol.Schema({**_TARGET, vol.Optional("limit", default=25): vol.All(vol.Coerce(int), vol.Range(min=1, max=200))})
 LIST_SCHEMA = vol.Schema({**_TARGET})
+CALL_NUMBER_SCHEMA = vol.Schema({**_TARGET, vol.Required("number"): cv.string, vol.Optional("line"): cv.string, vol.Optional("from_extension"): cv.string,
+                                 vol.Optional("video", default=False): cv.boolean, vol.Optional("timeout"): vol.All(vol.Coerce(int), _RING),
+                                 vol.Optional("delay"): vol.All(vol.Coerce(int), vol.Range(min=0, max=MAX_CALL_DELAY))})
+_ROOM_DEVICES = {vol.Optional("room"): cv.string, vol.Optional("camera"): vol.Any("", cv.entity_id), vol.Optional("microphone"): cv.string,
+                 vol.Optional("speaker"): cv.string, vol.Optional("screen"): cv.string, vol.Optional("video"): cv.boolean}
+START_ROOM_SCHEMA = vol.Schema({**_TARGET, **_ROOM_DEVICES, vol.Optional("to"): cv.string, vol.Optional("timeout"): vol.All(vol.Coerce(int), _RING)})
+ANSWER_ROOM_SCHEMA = vol.Schema({**_TARGET, **_ROOM_DEVICES})
+END_ROOM_SCHEMA = vol.Schema({**_TARGET, vol.Optional("room"): cv.string})
 
 
 def _entry(hass: HomeAssistant, data: dict[str, Any]) -> SimsonConfigEntry:
@@ -46,20 +64,6 @@ def _entry(hass: HomeAssistant, data: dict[str, Any]) -> SimsonConfigEntry:
     return entries[0]
 
 
-def _explain(error: Exception) -> HomeAssistantError:
-    if isinstance(error, (ResolveError, SimsonCallBridgeUnavailable)):
-        return ServiceValidationError(str(error))
-    if isinstance(error, SimsonPlanError):
-        return ServiceValidationError("This feature is not included in the workspace plan.")
-    if isinstance(error, SimsonPermissionError):
-        return ServiceValidationError("This Simson account is not allowed to do that. Reconnect with the needed permissions, or ask a workspace admin.")
-    if isinstance(error, SimsonNotFound):
-        return ServiceValidationError("That record no longer exists in Simson.")
-    if isinstance(error, SimsonConflict):
-        return HomeAssistantError("Simson changed this record at the same time. Try again.")
-    return HomeAssistantError(f"Simson did not complete the request: {error}")
-
-
 async def async_register_services(hass: HomeAssistant) -> None:
     async def call(service: ServiceCall) -> dict[str, Any]:
         entry = _entry(hass, service.data)
@@ -68,7 +72,7 @@ async def async_register_services(hass: HomeAssistant) -> None:
             node, source, target = plan_call(runtime.coordinator.data, service.data["from_extension"], service.data["to_extension"])
             started = await runtime.api.start_call(runtime.coordinator.tenant_id, runtime.coordinator.site_id, node, source, target, timeout=service.data["timeout"], video=service.data["video"])
         except (ResolveError, SimsonError) as error:
-            raise _explain(error) from error
+            raise explain(error) from error
         await runtime.coordinator.async_request_refresh()
         return {"call_id": started.get("id") or started.get("call_id"), "state": started.get("state")}
 
@@ -81,7 +85,7 @@ async def async_register_services(hass: HomeAssistant) -> None:
         try:
             await runtime.api.hang_up(runtime.coordinator.tenant_id, runtime.coordinator.site_id, known.id, known.revision)
         except SimsonError as error:
-            raise _explain(error) from error
+            raise explain(error) from error
         await runtime.coordinator.async_request_refresh()
 
     hass.services.async_register(DOMAIN, SERVICE_CALL, call, schema=CALL_SCHEMA, supports_response=SupportsResponse.OPTIONAL)
@@ -96,7 +100,7 @@ async def async_register_services(hass: HomeAssistant) -> None:
             node, source_id, target_id = plan_call(runtime.coordinator.data, source, service.data["to_extension"])
             started = await runtime.api.start_call(runtime.coordinator.tenant_id, runtime.coordinator.site_id, node, source_id, target_id, timeout=service.data["timeout"], video=service.data["video"])
         except (ResolveError, SimsonError) as error:
-            raise _explain(error) from error
+            raise explain(error) from error
         await runtime.coordinator.async_request_refresh()
         return {"call_id": started.get("id") or started.get("call_id"), "state": started.get("state"), "from_extension": source}
 
@@ -107,7 +111,7 @@ async def async_register_services(hass: HomeAssistant) -> None:
             automation = runnable(find_automation(runtime.coordinator.data, service.data["preset"]))
             result = await runtime.api.run_automation(runtime.coordinator.tenant_id, runtime.coordinator.site_id, automation.node_id, automation.id, automation.revision)
         except (ResolveError, SimsonError) as error:
-            raise _explain(error) from error
+            raise explain(error) from error
         await runtime.coordinator.async_request_refresh()
         return {"preset": automation.name, "result": result if isinstance(result, dict) else {}}
 
@@ -121,7 +125,8 @@ async def async_register_services(hass: HomeAssistant) -> None:
 
     async def get_numbers(service: ServiceCall) -> dict[str, Any]:
         data = _entry(hass, service.data).runtime_data.coordinator.data
-        return {"numbers": [{"id": item.id, "number": item.number, "source": item.source} for item in data.numbers]}
+        return {"numbers": [{"id": item.id, "number": item.number, "source": item.source, "rings": data.inbound.get(item.number, [])} for item in data.numbers]
+                + [{"id": item.id, "number": item.number, "source": "whatsapp", "name": item.name, "calling": item.calling_enabled, "rings": data.inbound.get(item.number, [])} for item in data.whatsapp]}
 
     async def get_presets(service: ServiceCall) -> dict[str, Any]:
         data = _entry(hass, service.data).runtime_data.coordinator.data
@@ -145,3 +150,39 @@ async def async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(DOMAIN, SERVICE_GET_EXTENSIONS, get_extensions, schema=LIST_SCHEMA, supports_response=SupportsResponse.ONLY)
     hass.services.async_register(DOMAIN, SERVICE_GET_NUMBERS, get_numbers, schema=LIST_SCHEMA, supports_response=SupportsResponse.ONLY)
     hass.services.async_register(DOMAIN, SERVICE_GET_PRESETS, get_presets, schema=LIST_SCHEMA, supports_response=SupportsResponse.ONLY)
+
+    async def call_number(service: ServiceCall) -> dict[str, Any]:
+        """Call an extension or an outside number through a chosen line, now or later."""
+        data = service.data
+        return await _entry(hass, data).runtime_data.calls.place(
+            data["number"], caller=data.get("from_extension"), line=data.get("line"), video=data["video"], timeout=data.get("timeout"), delay=data.get("delay"))
+
+    async def hangup_all(service: ServiceCall) -> dict[str, Any]:
+        return {"ended": await _entry(hass, service.data).runtime_data.calls.end_all()}
+
+    def room_choices(data: dict[str, Any]) -> dict[str, Any]:
+        """Service words to room settings. A bare extension means that phone."""
+        names = {"camera": "camera", "microphone": "microphone", "speaker": "speaker", "screen": "screen", "video": "send_video", "to": "target", "timeout": "ring_time"}
+        choices = {setting: data[word] for word, setting in names.items() if word in data}
+        for part in ("microphone", "speaker"):
+            if str(choices.get(part, "")).isdigit():
+                choices[part] = f"phone:{choices[part]}"
+        return choices
+
+    async def start_room(service: ServiceCall) -> None:
+        rooms = _entry(hass, service.data).runtime_data.rooms
+        await rooms.async_call(rooms.find(service.data.get("room")), room_choices(service.data))
+
+    async def answer_room(service: ServiceCall) -> None:
+        rooms = _entry(hass, service.data).runtime_data.rooms
+        await rooms.async_answer(rooms.find(service.data.get("room")), room_choices(service.data))
+
+    async def end_room(service: ServiceCall) -> None:
+        rooms = _entry(hass, service.data).runtime_data.rooms
+        await rooms.async_end(rooms.find(service.data.get("room")))
+
+    hass.services.async_register(DOMAIN, SERVICE_CALL_NUMBER, call_number, schema=CALL_NUMBER_SCHEMA, supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, SERVICE_HANGUP_ALL, hangup_all, schema=LIST_SCHEMA, supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register(DOMAIN, SERVICE_START_ROOM, start_room, schema=START_ROOM_SCHEMA)
+    hass.services.async_register(DOMAIN, SERVICE_ANSWER_ROOM, answer_room, schema=ANSWER_ROOM_SCHEMA)
+    hass.services.async_register(DOMAIN, SERVICE_END_ROOM, end_room, schema=END_ROOM_SCHEMA)

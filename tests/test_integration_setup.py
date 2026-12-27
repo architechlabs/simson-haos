@@ -13,6 +13,7 @@ async def test_saved_location_loads_and_dispatches_call_and_refresh_listeners(tm
     pytest.importorskip("homeassistant")
     from homeassistant.config_entries import ConfigEntries, ConfigEntry, ConfigEntryState
     from homeassistant.core import HomeAssistant, callback
+    from homeassistant.helpers import device_registry, entity_registry
 
     from custom_components import simson
     from custom_components.simson.const import BUS_EVENT, DOMAIN
@@ -21,6 +22,10 @@ async def test_saved_location_loads_and_dispatches_call_and_refresh_listeners(tm
     hass = HomeAssistant(str(tmp_path))
     hass.config_entries = ConfigEntries(hass, {})
     await hass.config_entries.async_initialize()
+    if hasattr(device_registry, "async_setup"):
+        device_registry.async_setup(hass)
+    await device_registry.async_load(hass, load_empty=True)
+    await entity_registry.async_load(hass, load_empty=True)
     await simson.async_register_services(hass)
     obsolete = ("create_extension", "reset_extension_password", "delete_extension", "set_extension_enabled")
     assert not any(hass.services.has_service(DOMAIN, service) for service in obsolete)
@@ -45,6 +50,8 @@ async def test_saved_location_loads_and_dispatches_call_and_refresh_listeners(tm
         state=ConfigEntryState.SETUP_IN_PROGRESS,
     )
 
+    hass.config_entries._entries[entry.entry_id] = entry
+
     stream_connected = asyncio.Event()
     send_call = asyncio.Event()
     call_received = asyncio.Event()
@@ -67,7 +74,7 @@ async def test_saved_location_loads_and_dispatches_call_and_refresh_listeners(tm
             return {"calls": {"items": []}}
 
         async def numbers(self, tenant, site):
-            return []
+            return {"items": [{"id": "n1", "number": "+912233445566"}], "whatsapp": []}
 
         async def events(self, tenant, last_event_id):
             yield SseMessage("ready", "1", "{}")
@@ -92,6 +99,8 @@ async def test_saved_location_loads_and_dispatches_call_and_refresh_listeners(tm
         phone = next(entity for entity in entities["binary_sensor"] if entity.unique_id == "fixture-phone_online")
         assert phone.is_on is True
         assert len(entities["event"]) == 1
+        assert {"button", "select", "number", "text"} <= {platform for platform, added in entities.items() if added}
+        assert not entities["camera"], "a location without rooms has no room entities"
         await asyncio.wait_for(stream_connected.wait(), timeout=3)
         assert coordinator.live
 

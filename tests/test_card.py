@@ -158,11 +158,11 @@ def test_picker_previews_have_branding_without_mounting_the_call_interface(site,
       }
       return types;
     }""")
-    assert len(visible_cards) == 8
-    assert page.locator(".simson-preview").count() == 8
+    assert len(visible_cards) == 9
+    assert page.locator(".simson-preview").count() == 9
     assert page.locator("simson-card-impl").count() == 0
-    assert page.get_by_alt_text("Simson by Architech Labs").count() == 8
-    assert len(set(page.locator(".simson-preview ha-icon").evaluate_all("icons => icons.map(icon => icon.getAttribute('icon'))"))) == 8
+    assert page.get_by_alt_text("Simson by Architech Labs").count() == 9
+    assert len(set(page.locator(".simson-preview ha-icon").evaluate_all("icons => icons.map(icon => icon.getAttribute('icon'))"))) == 9
     assert page.evaluate("window.calls.length") == 0
     assert page.evaluate("window.media.requests.length") == 0
     assert not page.errors, page.errors
@@ -384,12 +384,12 @@ def test_default_card_discovers_its_own_extension_and_never_rings_a_source_hands
     }""", tag)
     phone = card.locator("simson-v2-call-card")
     phone.get_by_text("Extension 100", exact=True).wait_for()
-    assert phone.get_by_text("Dial 100 from another Simson phone", exact=False).is_visible()
     assert phone.evaluate("(card) => card.config.websocket") == "wss://sip.example.net:7443/"
-    assert phone.locator("#destinations option").evaluate_all("options => options.map(option => option.value)") == ["1201"]
+    playwright.expect(phone.locator("#contacts .contact")).to_have_count(1)
+    assert phone.locator("#contacts .contact").get_attribute("aria-label") == "Call Kitchen"
     assert phone.locator("#outbound-route option").evaluate_all("options => options.map(option => option.value)") == ["*833"]
     assert card.get_by_label("Call from", exact=True).count() == 0
-    assert page.evaluate("window.calls.length") == 0
+    assert page.evaluate("window.calls.filter(([kind, message]) => kind !== 'ws' || message.type !== 'simson/ice_servers')") == []
     assert not page.errors, page.errors
 
 
@@ -607,16 +607,11 @@ def test_live_browser_dialer_sends_only_same_realm_route_and_outside_invites(sit
         card.get_by_label("SIP password").fill("fixture-password")
         card.get_by_role("button", name="Connect", exact=True).click()
         card.get_by_text("Ready", exact=True).wait_for(timeout=6000)
-        for mode, label, number, route in [
-            ("auto", "Extension or dial code", "1202", None),
-            ("auto", "Extension or dial code", "*81", None),
-            ("outside", "Phone number", "+15551234567", "*833"),
-            ("outside", "Phone number", "09123456789", "*869250"),
-        ]:
-            card.get_by_label("Call through").select_option(mode)
-            card.get_by_label(label, exact=True).fill(number)
+        for number, route in [("1202", None), ("*81", None), ("+15551234567", "*833"), ("09123456789", "*869250")]:
+            card.get_by_label("Name or number", exact=True).fill(number)
+            assert card.locator("#route-choice").is_visible() == bool(route), "the line only matters for numbers outside"
             if route:
-                card.get_by_label("Outbound route").select_option(route)
+                card.locator("#outbound-route").select_option(route)
                 assert not card.get_by_role("button", name="Video call").is_visible()
             card.get_by_role("button", name="Audio call").click()
             card.locator("#dial").wait_for(state="visible", timeout=6000)

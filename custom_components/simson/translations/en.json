@@ -20,7 +20,7 @@
       },
       "reauth_confirm": {
         "title": "Sign in to Simson again",
-        "description": "Your Simson sign-in expired or was revoked. Sign in again to keep calls and phones working."
+        "description": "Your Simson sign-in expired, or this version needs one more approval to set up phones and rooms by itself. Sign in again to keep calls working."
       }
     },
     "abort": {
@@ -69,6 +69,51 @@
       },
       "connected_seconds": {
         "name": "Workspace call duration"
+      },
+      "call_state": {
+        "name": "Call state",
+        "state": {
+          "idle": "Idle",
+          "ringing": "Ringing",
+          "active": "In a call"
+        }
+      },
+      "last_call": {
+        "name": "Last call"
+      },
+      "carrier_number": {
+        "name": "Number {number}"
+      },
+      "whatsapp_number": {
+        "name": "WhatsApp {number}"
+      },
+      "outgoing_line": {
+        "name": "Line {name}",
+        "state": {
+          "online": "Online",
+          "offline": "Offline",
+          "available": "Available"
+        }
+      },
+      "phone_call": {
+        "name": "Call",
+        "state": {
+          "idle": "Idle",
+          "calling": "Calling",
+          "ringing": "Ringing",
+          "in_call": "In a call"
+        }
+      },
+      "room_call": {
+        "name": "Call",
+        "state": {
+          "idle": "Idle",
+          "calling": "Calling",
+          "ringing": "Ringing",
+          "connecting": "Connecting",
+          "active": "In a call",
+          "offline": "Offline"
+        }
       }
     },
     "event": {
@@ -92,11 +137,73 @@
       },
       "run_preset": {
         "name": "Run call preset"
+      },
+      "call_number": {
+        "name": "Call number"
+      },
+      "end_calls": {
+        "name": "End all calls"
+      },
+      "room_start": {
+        "name": "Start call"
+      },
+      "room_answer": {
+        "name": "Answer"
+      },
+      "room_end": {
+        "name": "End call"
       }
     },
     "select": {
       "default_phone": {
         "name": "Default calling phone"
+      },
+      "phone_to_call": {
+        "name": "Phone to call"
+      },
+      "outgoing_line": {
+        "name": "Outgoing line"
+      },
+      "room_camera": {
+        "name": "Camera"
+      },
+      "room_microphone": {
+        "name": "Microphone"
+      },
+      "room_speaker": {
+        "name": "Speaker"
+      },
+      "room_screen": {
+        "name": "Screen"
+      },
+      "room_target": {
+        "name": "Who to call"
+      }
+    },
+    "number": {
+      "ring_time": {
+        "name": "Ring time"
+      },
+      "call_delay": {
+        "name": "Delay before calling"
+      }
+    },
+    "text": {
+      "call_target": {
+        "name": "Number to call"
+      }
+    },
+    "switch": {
+      "room_auto_answer": {
+        "name": "Answer by itself"
+      },
+      "room_send_video": {
+        "name": "Send camera picture"
+      }
+    },
+    "camera": {
+      "room_incoming": {
+        "name": "Incoming video"
       }
     }
   },
@@ -206,8 +313,8 @@
       }
     },
     "get_numbers": {
-      "name": "Get carrier numbers",
-      "description": "Returns the phone numbers of this workspace.",
+      "name": "Get numbers",
+      "description": "Returns every carrier, trunk and WhatsApp number of this location, with the phones each one rings.",
       "fields": {
         "config_entry_id": {
           "name": "Location",
@@ -224,22 +331,158 @@
           "description": "Only needed when more than one Simson location is set up."
         }
       }
+    },
+    "call_number": {
+      "name": "Call a number",
+      "description": "Rings your phone, then connects it to an extension or an outside number through a trunk, gateway or WhatsApp line.",
+      "fields": {
+        "number": {
+          "name": "Number",
+          "description": "An extension, or an outside number with its country code."
+        },
+        "line": {
+          "name": "Outgoing line",
+          "description": "Name, dial code or number of the line. Leave empty to use the Outgoing line setting."
+        },
+        "from_extension": {
+          "name": "From extension",
+          "description": "The phone that rings first. Leave empty to use the default calling phone."
+        },
+        "video": {
+          "name": "Video",
+          "description": "Ask for a video call. Only between extensions."
+        },
+        "timeout": {
+          "name": "Ring time",
+          "description": "Seconds to ring before giving up. Leave empty to use the Ring time setting."
+        },
+        "delay": {
+          "name": "Delay",
+          "description": "Seconds to wait before calling. Leave empty to use the Delay setting."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "hangup_all": {
+      "name": "End all calls",
+      "description": "Ends every live call at the location and cancels calls that still wait for their delay.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "start_room_call": {
+      "name": "Start a room call",
+      "description": "Calls from a room with its camera, microphone, speaker and screen. Anything you set here replaces the room's own choice for this call.",
+      "fields": {
+        "room": {
+          "name": "Room",
+          "description": "Room name or extension. Leave empty when there is only one room."
+        },
+        "to": {
+          "name": "Who to call",
+          "description": "An extension, or an outside number with its country code. Leave empty to use the room's setting."
+        },
+        "camera": {
+          "name": "Camera",
+          "description": "Any camera in Home Assistant, including RTSP cameras. Only for this call."
+        },
+        "microphone": {
+          "name": "Microphone",
+          "description": "\"camera\" for the camera's own microphone, another camera entity, a phone's extension, or \"none\"."
+        },
+        "speaker": {
+          "name": "Speaker",
+          "description": "A media player entity, \"screen\" to play with the picture, a phone's extension, or \"none\"."
+        },
+        "screen": {
+          "name": "Screen",
+          "description": "The TV or display that shows the other side, or \"none\"."
+        },
+        "video": {
+          "name": "Send video",
+          "description": "Send the camera picture to the other side."
+        },
+        "timeout": {
+          "name": "Ring time",
+          "description": "Seconds to ring before giving up."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "answer_room_call": {
+      "name": "Answer a room call",
+      "description": "Answers the call that rings a room, with the room's devices or the ones you set here.",
+      "fields": {
+        "room": {
+          "name": "Room",
+          "description": "Room name or extension. Leave empty when there is only one room."
+        },
+        "camera": {
+          "name": "Camera",
+          "description": "Any camera in Home Assistant, including RTSP cameras. Only for this call."
+        },
+        "microphone": {
+          "name": "Microphone",
+          "description": "\"camera\" for the camera's own microphone, another camera entity, a phone's extension, or \"none\"."
+        },
+        "speaker": {
+          "name": "Speaker",
+          "description": "A media player entity, \"screen\" to play with the picture, a phone's extension, or \"none\"."
+        },
+        "screen": {
+          "name": "Screen",
+          "description": "The TV or display that shows the other side, or \"none\"."
+        },
+        "video": {
+          "name": "Send video",
+          "description": "Send the camera picture to the other side."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "end_room_call": {
+      "name": "End a room call",
+      "description": "Hangs up, or declines a call that is still ringing.",
+      "fields": {
+        "room": {
+          "name": "Room",
+          "description": "Room name or extension. Leave empty when there is only one room."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Simson options",
-        "description": "Tune how Home Assistant works with Simson. Faster polling shows calls sooner but asks Simson more often.",
+        "description": "Tune how Home Assistant works with Simson.",
         "data": {
           "default_extension": "Default calling phone (extension number)",
           "browser_extension": "Home Assistant phone extension",
           "browser_transfer_code": "Transfer shortcode (optional)",
           "scan_interval_idle": "Refresh every (seconds) when idle",
-          "scan_interval_active": "Refresh every (seconds) during a call"
+          "scan_interval_active": "Refresh every (seconds) during a call",
+          "self_setup": "People can connect their own phone, tablet or browser"
         },
         "data_description": {
-          "browser_extension": "Choose an enabled SIP extension in this Simson location. This is the number other phones dial to ring the dashboard."
+          "browser_extension": "Only used by dashboards that sign in with an extension and password. Devices connected with one tap have their own extension.",
+          "self_setup": "Each Home Assistant user gets an own extension with one tap on the Simson phone card. Turn this off to let only administrators do that."
         }
       }
     }

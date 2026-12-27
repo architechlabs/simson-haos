@@ -36,6 +36,20 @@ export function dialDestination(value, mode = "auto", gatewayPrefix = "") {
   return dial;
 }
 
+// Understand what people type: a name, an extension, a dial code or a phone number.
+export function planDial(value, phones = [], routes = []) {
+  const typed = String(value ?? "").trim();
+  if (!typed) return { kind: "empty" };
+  const named = phones.filter((phone) => phone.name?.toLowerCase() === typed.toLowerCase());
+  if (named.length === 1) return { kind: "inside", number: named[0].number };
+  const digits = typed.replace(/[\s().\-/]/g, "").replace(/^00(?=[1-9])/, "+");
+  if (!/^(?:\+?[0-9]+|\*[0-9]+)$/.test(digits)) return { kind: "name" };
+  if (phones.some((phone) => phone.number === digits) || digits.startsWith("*")) return { kind: "inside", number: digits };
+  // Extensions are short. A longer number is a phone number when a line can carry it.
+  const outside = digits.startsWith("+") || digits.length > 8 || digits.length > 5 && routes.length > 0;
+  return { kind: outside ? "outside" : "inside", number: digits };
+}
+
 export function outboundRoutes(items = [], legacyPrefix = "") {
   if (!Array.isArray(items) || items.length > 160) throw new Error("Invalid outbound routes.");
   const routes = new Map();
@@ -122,7 +136,9 @@ export function readConfig(config, defaultTitle = "Simson calls") {
     if (item.video !== undefined && typeof item.video !== "boolean") throw new Error("Set video to true or false.");
     return Object.freeze({ extension: number, name: label(item.name, number), video: item.video === true });
   });
+  if (config.config_entry_id !== undefined && !/^[A-Za-z0-9_-]{1,64}$/.test(config.config_entry_id)) throw new Error("Use the Simson integration of this location.");
   return Object.freeze({
+    entryId: config.config_entry_id ?? "",
     realm: config.realm,
     registrationRealm,
     websocket: websocket.href,
