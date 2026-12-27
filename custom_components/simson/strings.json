@@ -114,6 +114,9 @@
           "active": "In a call",
           "offline": "Offline"
         }
+      },
+      "phone_last_caller": {
+        "name": "Last caller"
       }
     },
     "event": {
@@ -123,6 +126,19 @@
           "event_type": {
             "state": {
               "incoming": "Incoming",
+              "answered": "Answered",
+              "ended": "Ended",
+              "missed": "Missed"
+            }
+          }
+        }
+      },
+      "phone_ringing": {
+        "name": "Ringing",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "ringing": "Ringing",
               "answered": "Answered",
               "ended": "Ended",
               "missed": "Missed"
@@ -152,6 +168,12 @@
       },
       "room_end": {
         "name": "End call"
+      },
+      "phone_call_speaker": {
+        "name": "Call on loudspeaker"
+      },
+      "phone_hang_up": {
+        "name": "Hang up"
       }
     },
     "select": {
@@ -178,6 +200,15 @@
       },
       "room_target": {
         "name": "Who to call"
+      },
+      "phone_auto_answer": {
+        "name": "Answers by itself",
+        "state": {
+          "off": "Nobody",
+          "everyone": "Everyone",
+          "outside": "Outside callers",
+          "custom": "Chosen phones or lines"
+        }
       }
     },
     "number": {
@@ -186,6 +217,9 @@
       },
       "call_delay": {
         "name": "Delay before calling"
+      },
+      "phone_auto_answer_delay": {
+        "name": "Answer delay"
       }
     },
     "text": {
@@ -199,6 +233,15 @@
       },
       "room_send_video": {
         "name": "Send camera picture"
+      },
+      "phone_dnd": {
+        "name": "Do not disturb"
+      },
+      "phone_answer_app_calls": {
+        "name": "Answer app calls by itself"
+      },
+      "phone_allow_auto_requests": {
+        "name": "Allow auto answer requests"
       }
     },
     "camera": {
@@ -231,6 +274,14 @@
         "config_entry_id": {
           "name": "Location",
           "description": "Only needed when several Simson locations are connected."
+        },
+        "answer_automatically": {
+          "name": "Answer automatically",
+          "description": "Ask a side to pick up without anyone touching it. The phone must support it."
+        },
+        "max_duration": {
+          "name": "Longest call",
+          "description": "Hang up after this many seconds. Leave empty for no limit."
         }
       }
     },
@@ -271,6 +322,14 @@
         "config_entry_id": {
           "name": "Location",
           "description": "Only needed when more than one Simson location is set up."
+        },
+        "answer_automatically": {
+          "name": "Answer automatically",
+          "description": "Ask a side to pick up without anyone touching it. The phone must support it."
+        },
+        "max_duration": {
+          "name": "Longest call",
+          "description": "Hang up after this many seconds. Leave empty for no limit."
         }
       }
     },
@@ -363,6 +422,14 @@
         "config_entry_id": {
           "name": "Location",
           "description": "Only needed when more than one Simson location is set up."
+        },
+        "answer_automatically": {
+          "name": "Answer automatically",
+          "description": "Ask a side to pick up without anyone touching it. The phone must support it."
+        },
+        "max_duration": {
+          "name": "Longest call",
+          "description": "Hang up after this many seconds. Leave empty for no limit."
         }
       }
     },
@@ -465,6 +532,98 @@
           "description": "Only needed when more than one Simson location is set up."
         }
       }
+    },
+    "set_answering": {
+      "name": "Set how a phone answers",
+      "description": "Choose who may ring a phone and whom it answers by itself. Anything you leave out stays as it is.",
+      "fields": {
+        "phone": {
+          "name": "Phone",
+          "description": "Extension number of the phone to change."
+        },
+        "ring_from": {
+          "name": "Who may ring it",
+          "description": "\"anyone\", \"outside\", \"nobody\", extension numbers or line names."
+        },
+        "answer_from": {
+          "name": "Who it answers by itself",
+          "description": "Same words as above. An empty list means nobody."
+        },
+        "delay": {
+          "name": "Answer delay",
+          "description": "Seconds it rings before it picks up."
+        },
+        "answer_app_calls": {
+          "name": "Answer app calls",
+          "description": "Pick up calls started by the Simson app, Home Assistant or a preset."
+        },
+        "allow_answer_requests": {
+          "name": "Allow auto answer requests",
+          "description": "Let a single call ask this phone to answer by itself."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "release_phone": {
+      "name": "Hang up a phone",
+      "description": "Ends every call this phone is in.",
+      "fields": {
+        "phone": {
+          "name": "Phone",
+          "description": "Extension number."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "announce": {
+      "name": "Say something on speakers",
+      "description": "Speaks a message on Home Assistant speakers, one message at a time per speaker.",
+      "fields": {
+        "message": {
+          "name": "Message",
+          "description": "What to say. Templates work."
+        },
+        "speakers": {
+          "name": "Speakers",
+          "description": "Where to say it."
+        },
+        "tts_engine": {
+          "name": "Voice",
+          "description": "The text-to-speech service. Leave empty to use the first one."
+        },
+        "language": {
+          "name": "Language",
+          "description": "A language code the voice supports."
+        },
+        "volume": {
+          "name": "Volume",
+          "description": "Speaker volume while speaking. It is put back afterwards."
+        },
+        "chime": {
+          "name": "Sound first",
+          "description": "A media address or media ID played before the message."
+        },
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
+    },
+    "get_targets": {
+      "name": "Get call targets",
+      "description": "Returns phones, incoming lines, presets and outgoing lines of this location.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Location",
+          "description": "Only needed when more than one Simson location is set up."
+        }
+      }
     }
   },
   "options": {
@@ -478,12 +637,128 @@
           "browser_transfer_code": "Transfer shortcode (optional)",
           "scan_interval_idle": "Refresh every (seconds) when idle",
           "scan_interval_active": "Refresh every (seconds) during a call",
-          "self_setup": "People can connect their own phone, tablet or browser"
+          "self_setup": "People can connect their own phone, tablet or browser",
+          "contacts": "Names for numbers"
         },
         "data_description": {
           "browser_extension": "Only used by dashboards that sign in with an extension and password. Devices connected with one tap have their own extension.",
-          "self_setup": "Each Home Assistant user gets an own extension with one tap on the Simson phone card. Turn this off to let only administrators do that."
+          "self_setup": "Each Home Assistant user gets an own extension with one tap on the Simson phone card. Turn this off to let only administrators do that.",
+          "contacts": "One per line, such as 9812345678 = Grandma. Announcements then say the name."
         }
+      }
+    }
+  },
+  "config_subentries": {
+    "announcement": {
+      "initiate_flow": {
+        "user": "Add announcement",
+        "reconfigure": "Change announcement"
+      },
+      "entry_type": "Call announcement",
+      "step": {
+        "user": {
+          "title": "New announcement",
+          "description": "Say on your speakers what a call is doing.",
+          "data": {
+            "name": "Name",
+            "events": "Announce when",
+            "speakers": "Speakers",
+            "tts_engine": "Voice",
+            "message": "What to say"
+          },
+          "data_description": {
+            "tts_engine": "Leave empty to use the first text-to-speech service.",
+            "message": "A template. You can use caller, caller_number, caller_number_spoken, caller_type, phone, phones, phone_extension, line, line_number, auto_answer and event."
+          },
+          "sections": {
+            "more": {
+              "name": "More choices",
+              "data": {
+                "phones": "Only for these phones",
+                "callers": "Only from these callers",
+                "volume": "Volume",
+                "chime": "Sound first",
+                "repeat_every": "Repeat while ringing, every",
+                "repeat_times": "Say it at most",
+                "quiet_start": "Stay silent from",
+                "quiet_end": "Stay silent until",
+                "condition": "Only if",
+                "language": "Language",
+                "enabled": "Turned on"
+              },
+              "data_description": {
+                "phones": "Leave empty for every phone.",
+                "callers": "Leave empty for every caller.",
+                "volume": "Leave empty to keep the speaker's volume.",
+                "chime": "A media address or media ID played before the words.",
+                "repeat_every": "0 says it once.",
+                "condition": "A template that must give true. It can use the same words as the message."
+              }
+            }
+          }
+        },
+        "reconfigure": {
+          "title": "Change announcement",
+          "data": {
+            "name": "Name",
+            "events": "Announce when",
+            "speakers": "Speakers",
+            "tts_engine": "Voice",
+            "message": "What to say"
+          },
+          "data_description": {
+            "tts_engine": "Leave empty to use the first text-to-speech service.",
+            "message": "A template. You can use caller, caller_number, caller_number_spoken, caller_type, phone, phones, phone_extension, line, line_number, auto_answer and event."
+          },
+          "sections": {
+            "more": {
+              "name": "More choices",
+              "data": {
+                "phones": "Only for these phones",
+                "callers": "Only from these callers",
+                "volume": "Volume",
+                "chime": "Sound first",
+                "repeat_every": "Repeat while ringing, every",
+                "repeat_times": "Say it at most",
+                "quiet_start": "Stay silent from",
+                "quiet_end": "Stay silent until",
+                "condition": "Only if",
+                "language": "Language",
+                "enabled": "Turned on"
+              },
+              "data_description": {
+                "phones": "Leave empty for every phone.",
+                "callers": "Leave empty for every caller.",
+                "volume": "Leave empty to keep the speaker's volume.",
+                "chime": "A media address or media ID played before the words.",
+                "repeat_every": "0 says it once.",
+                "condition": "A template that must give true. It can use the same words as the message."
+              }
+            }
+          }
+        }
+      },
+      "abort": {
+        "reconfigure_successful": "Announcement saved."
+      }
+    }
+  },
+  "selector": {
+    "announce_events": {
+      "options": {
+        "ringing": "A phone starts ringing",
+        "answered": "Someone answers",
+        "auto_answered": "A phone answers by itself",
+        "missed": "Nobody answered",
+        "ended": "The call ends"
+      }
+    },
+    "answer_side": {
+      "options": {
+        "none": "No one",
+        "caller": "The phone that rings first",
+        "called": "The phone being called",
+        "both": "Both"
       }
     }
   }

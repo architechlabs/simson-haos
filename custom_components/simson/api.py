@@ -172,6 +172,11 @@ class SimsonApi:
         body = {"event_id": event, "occurred_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "expected_revision": revision}
         return await self._request("POST", f"/v1/tenants/{tenant}/sites/{site}/nodes/{node}/automations/{automation}/trigger", body=body, key=event)
 
+    async def set_answering(self, tenant: str, site: str, endpoint: str, rules: dict | None, revision: int) -> dict:
+        """Replace one phone's answering rules; None restores the normal behaviour."""
+        return await self._request("PUT", f"/v1/tenants/{tenant}/sites/{site}/sip-endpoints/{endpoint}/answering",
+                                   body={"answering": rules, "expected_revision": revision})
+
     # ---- device lines -------------------------------------------------------
 
     async def connect_line(self, tenant: str, site: str, device: str, name: str, kind: str, public_key: str) -> dict:
@@ -185,12 +190,17 @@ class SimsonApi:
     # ---- calls ------------------------------------------------------------
 
     async def start_call(self, tenant: str, site: str, node: str, source: str, target: str, *, timeout: int = 30, video: bool = False,
-                         route: str | None = None, number: str | None = None, key: str | None = None) -> dict:
+                         route: str | None = None, number: str | None = None, key: str | None = None,
+                         source_auto: bool = False, target_auto: bool = False) -> dict:
         body: dict[str, Any] = {"site_id": site, "media_node_id": node, "source_endpoint_id": source, "target_endpoint_id": target, "timeout_sec": timeout}
         if video:
             body["video"] = True
         if route and number:
             body.update(outbound_gateway_route_id=route, destination_number=number)
+        if source_auto:
+            body["source_auto_answer"] = True
+        if target_auto:
+            body["target_auto_answer"] = True
         return await self._request("POST", f"/v1/tenants/{tenant}/call-intents", body=body, key=key)
 
     async def call_intent(self, tenant: str, call_id: str) -> dict:

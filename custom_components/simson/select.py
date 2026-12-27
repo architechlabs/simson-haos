@@ -1,4 +1,4 @@
-"""Choose which phone Home Assistant calls from when a script does not say."""
+"""Choices about calls: the calling phone, the line, what a phone answers, and room devices."""
 
 from __future__ import annotations
 
@@ -8,9 +8,10 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from . import answering
 from .const import CONF_CALL_TARGET, CONF_DEFAULT_EXTENSION, CONF_OUTGOING_LINE, DOMAIN
 from .coordinator import SimsonConfigEntry, SimsonCoordinator
-from .entity import RoomEntity, SimsonEntity, SimsonSetting, workspace_device
+from .entity import PhoneSetting, RoomEntity, SimsonEntity, SimsonSetting, for_each_phone, workspace_device
 from .resolve import ResolveError, default_caller
 from .room.manager import Room
 
@@ -19,6 +20,7 @@ NONE = "None"
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
+    for_each_phone(entry, async_add_entities, lambda phone: [PhoneAutoAnswer(entry, phone)])
     async_add_entities([SimsonDefaultPhone(entry.runtime_data.coordinator), SimsonPhoneToCall(entry), SimsonOutgoingLine(entry)])
     entry.runtime_data.rooms.on_added(lambda room: async_add_entities([
         RoomChoice(room, "camera", "mdi:cctv"), RoomChoice(room, "microphone", "mdi:microphone-outline"), RoomChoice(room, "speaker", "mdi:speaker"),
@@ -172,3 +174,24 @@ class RoomChoice(RoomEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         await self.choose(self._labels()[option])
+
+
+class PhoneAutoAnswer(PhoneSetting, SelectEntity):
+    """Who this phone picks up by itself, on its loudspeaker when the phone supports it."""
+
+    _attr_icon = "mdi:phone-in-talk"
+
+    def __init__(self, entry: SimsonConfigEntry, extension_id: str) -> None:
+        super().__init__(entry, extension_id, "auto_answer")
+
+    @property
+    def options(self) -> list[str]:
+        # A rule naming particular phones or lines is set with the set_answering action.
+        return [mode for mode in answering.MODES if mode != "custom" or self.current_option == "custom"]
+
+    @property
+    def current_option(self) -> str:
+        return answering.mode(self.rules)
+
+    async def async_select_option(self, option: str) -> None:
+        await self.calls.change_answering(self.extension_id, lambda rules: answering.with_mode(rules, option))

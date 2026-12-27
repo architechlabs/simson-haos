@@ -98,7 +98,7 @@ async def test_saved_location_loads_and_dispatches_call_and_refresh_listeners(tm
         assert set(entities) == set(simson.PLATFORMS)
         phone = next(entity for entity in entities["binary_sensor"] if entity.unique_id == "fixture-phone_online")
         assert phone.is_on is True
-        assert len(entities["event"]) == 1
+        assert {entity.unique_id for entity in entities["event"]} == {"fixture-workspace:fixture-office_call_events", "fixture-phone_ringing"}
         assert {"button", "select", "number", "text"} <= {platform for platform, added in entities.items() if added}
         assert not entities["camera"], "a location without rooms has no room entities"
         await asyncio.wait_for(stream_connected.wait(), timeout=3)

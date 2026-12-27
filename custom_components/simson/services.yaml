@@ -21,6 +21,22 @@ call:
           min: 10
           max: 60
           unit_of_measurement: s
+    answer_automatically:
+      default: none
+      selector:
+        select:
+          translation_key: answer_side
+          options:
+            - none
+            - caller
+            - called
+            - both
+    max_duration:
+      selector:
+        number:
+          min: 10
+          max: 14400
+          unit_of_measurement: s
     config_entry_id:
       selector:
         config_entry:
@@ -56,6 +72,22 @@ call_extension:
         number:
           min: 10
           max: 60
+          unit_of_measurement: s
+    answer_automatically:
+      default: none
+      selector:
+        select:
+          translation_key: answer_side
+          options:
+            - none
+            - caller
+            - called
+            - both
+    max_duration:
+      selector:
+        number:
+          min: 10
+          max: 14400
           unit_of_measurement: s
     config_entry_id:
       selector:
@@ -141,6 +173,22 @@ call_number:
           min: 0
           max: 300
           unit_of_measurement: s
+    answer_automatically:
+      default: none
+      selector:
+        select:
+          translation_key: answer_side
+          options:
+            - none
+            - caller
+            - called
+            - both
+    max_duration:
+      selector:
+        number:
+          min: 10
+          max: 14400
+          unit_of_measurement: s
     config_entry_id:
       selector:
         config_entry:
@@ -223,6 +271,83 @@ end_room_call:
   fields:
     room:
       example: Living room
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+set_answering:
+  fields:
+    phone:
+      required: true
+      example: "1201"
+      selector:
+        text:
+    ring_from:
+      example: '["1202", "outside"]'
+      selector:
+        text:
+          multiple: true
+    answer_from:
+      example: '["1202"]'
+      selector:
+        text:
+          multiple: true
+    delay:
+      selector:
+        number:
+          min: 0
+          max: 10
+          unit_of_measurement: s
+    answer_app_calls:
+      selector:
+        boolean:
+    allow_answer_requests:
+      selector:
+        boolean:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+release_phone:
+  fields:
+    phone:
+      required: true
+      example: "1201"
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: simson
+announce:
+  fields:
+    message:
+      required: true
+      example: Dinner is ready
+      selector:
+        template:
+    speakers:
+      required: true
+      selector:
+        entity:
+          domain: media_player
+          multiple: true
+    tts_engine:
+      selector:
+        entity:
+          domain: tts
+    language:
+      selector:
+        text:
+    volume:
+      selector:
+        number:
+          min: 0
+          max: 100
+          unit_of_measurement: "%"
+    chime:
       selector:
         text:
     config_entry_id:

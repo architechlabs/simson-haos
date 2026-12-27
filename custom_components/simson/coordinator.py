@@ -8,7 +8,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -20,6 +20,8 @@ from .api import SimsonApi, SimsonAuthError, SimsonError, SimsonPermissionError
 from .const import (
     BUS_EVENT,
     BUS_EXTENSION_EVENT,
+    BUS_PHONE_EVENT,
+    CONF_CONTACTS,
     CONF_DEFAULT_EXTENSION,
     CONF_SCAN_ACTIVE,
     CONF_SCAN_IDLE,
@@ -30,12 +32,14 @@ from .const import (
     SCAN_INTERVAL_IDLE,
     SLOW_REFRESH_EVERY,
 )
+from .announce_rules import parse_contacts, words
 from .stream import EventStreamer
 from .model import (
     Automation,
     CallEvent,
     CallInfo,
     CarrierNumber,
+    RingEvent,
     Summary,
     WhatsAppNumber,
     Workspace,
@@ -43,6 +47,7 @@ from .model import (
     diff_calls,
     diff_presence,
     inbound_phones,
+    incoming_lines,
     interval_for,
     outbound_routes,
     parse_automations,
@@ -51,16 +56,22 @@ from .model import (
     parse_numbers,
     parse_runtime,
     parse_summary,
+    parse_timestamp,
     parse_whatsapp,
 )
 
 if TYPE_CHECKING:
+    from .announcer import Announcer
     from .calling import Calls
     from .lines import IceServers
     from .room.manager import RoomManager
 
 _LOGGER = logging.getLogger(__name__)
 LIVE_PHASES = ("requesting", "ringing", "active")
+# A ring older than this is a replay after a reconnect, not something to react to.
+STALE_RING = timedelta(seconds=30)
+# Forget a phone whose end was never reported: ringing is short, talking may not be.
+LOST_AFTER = {"ringing": 180, "active": 4 * 3600}
 
 type SimsonConfigEntry = ConfigEntry["SimsonRuntime"]
 
@@ -72,6 +83,7 @@ class SimsonRuntime:
     calls: "Calls"
     rooms: "RoomManager"
     ice: "IceServers"
+    announcer: "Announcer"
 
 
 @dataclass
@@ -89,6 +101,16 @@ class LiveCall:
             if party and party["extension"] == extension:
                 return "in_call" if self.phase == "active" else waiting
         return None
+
+
+@dataclass
+class RingingPhone:
+    """One phone that rings or talks, from the ringing feed."""
+
+    extension: str
+    call_id: str
+    state: str  # ringing or active
+    seen: float = field(default_factory=time.monotonic)
 
 
 class SimsonCoordinator(DataUpdateCoordinator[Workspace]):
@@ -111,6 +133,9 @@ class SimsonCoordinator(DataUpdateCoordinator[Workspace]):
         self.live_calls: dict[str, LiveCall] = {}
         self._finished: deque[str] = deque(maxlen=64)
         self.last_event: dict[str, Any] | None = None
+        self.ringing: dict[str, RingingPhone] = {}  # by ringing leg
+        self.last_callers: dict[str, dict[str, Any]] = {}  # by phone id
+        self._ring_listeners: list[Callable[[RingEvent], None]] = []
         self.live = False  # True while the live event stream is connected
         self.streamer = EventStreamer(hass, api, self.tenant_id, on_event=self._on_live, on_state=self._on_live_state, on_auth_failed=self._on_stream_auth)
 
@@ -149,17 +174,64 @@ class SimsonCoordinator(DataUpdateCoordinator[Workspace]):
             if call_id not in calls and time.monotonic() - live.seen > 120:
                 self.live_calls.pop(call_id)
 
+    def _ringing_phones(self) -> list[RingingPhone]:
+        now = time.monotonic()
+        for leg, phone in list(self.ringing.items()):
+            if now - phone.seen > LOST_AFTER[phone.state]:
+                del self.ringing[leg]
+        return list(self.ringing.values())
+
     @property
     def call_state(self) -> str:
-        phases = {call.phase for call in self.live_calls.values()}
+        phases = {call.phase for call in self.live_calls.values()} | {phone.state for phone in self._ringing_phones()}
         return "active" if "active" in phases else "ringing" if phases else "idle"
 
     def phone_state(self, extension: str) -> str:
         roles = {call.role(extension) for call in self.live_calls.values()}
+        roles.update("in_call" if phone.state == "active" else "ringing" for phone in self._ringing_phones() if phone.extension == extension)
         return next((state for state in ("in_call", "ringing", "calling") if state in roles), "idle")
 
-    def _on_live(self, event: CallEvent) -> None:
-        self._announce(event, "stream")
+    def describe_caller(self, ring: RingEvent) -> dict[str, Any]:
+        """Who is calling, in the words announcements and automations use."""
+        contacts = parse_contacts(self.config_entry.options.get(CONF_CONTACTS))
+        lines = self.data.lines if self.data else {}
+        return words(ring, lines, contacts, [ring.phone.name])
+
+    def _on_ring(self, ring: RingEvent) -> None:
+        if ring.kind in ("ended", "missed"):
+            self.ringing.pop(ring.leg_id, None)
+        else:
+            self.ringing[ring.leg_id] = RingingPhone(ring.phone.extension, ring.call_id, "active" if ring.kind == "answered" else "ringing")
+        happened = parse_timestamp(ring.occurred_at)
+        fresh = happened is None or datetime.now(timezone.utc) - happened < STALE_RING
+        if fresh:
+            said = self.describe_caller(ring)
+            payload = {
+                "event": ring.kind, "call_id": ring.call_id, "site_id": self.site_id,
+                "phone_endpoint_id": ring.phone.id, "phone_extension": ring.phone.extension, "phone_name": ring.phone.name,
+                "caller_type": ring.caller_kind, "caller_name": said["caller"], "caller_number": said["caller_number"],
+                "calling_extension": ring.source.extension if ring.source else None,
+                "line_id": ring.line_id, "line_name": said["line"] or None, "line_number": said["line_number"] or None,
+                "auto_answer": ring.auto_answer,
+            }
+            if ring.kind == "ringing":
+                self.last_callers[ring.phone.id] = payload
+            self.hass.bus.async_fire(BUS_PHONE_EVENT, payload)
+            for listener in list(self._ring_listeners):
+                listener(ring)
+        self.async_update_listeners()
+
+    def async_add_ring_listener(self, listener: Callable[[RingEvent], None]) -> Callable[[], None]:
+        self._ring_listeners.append(listener)
+        return lambda: self._ring_listeners.remove(listener)
+
+    def _on_live(self, event: CallEvent | RingEvent) -> None:
+        if isinstance(event, RingEvent):
+            self._on_ring(event)
+            if event.kind == "ringing":
+                return
+        else:
+            self._announce(event, "stream")
         # Refresh counters and the call list soon; several events in a burst share one refresh.
         self.hass.async_create_task(self.async_request_refresh())
 
@@ -239,6 +311,7 @@ class SimsonCoordinator(DataUpdateCoordinator[Workspace]):
             extensions=extensions,
             outbound_routes=outbound_routes(snapshot, extensions, self._numbers, self._whatsapp),
             inbound=inbound_phones(snapshot, extensions),
+            lines=incoming_lines(snapshot, extensions, self._whatsapp),
             automations=self._automations,
             numbers=self._numbers,
             whatsapp=self._whatsapp,

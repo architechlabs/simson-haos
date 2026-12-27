@@ -13,6 +13,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.setup import async_setup_component
 
 from .alerts import CallAlerts
+from .announcer import Announcer
 from .api import SimsonApi
 from .calling import Calls
 from .const import API_BASE, CONF_SITE_ID
@@ -54,12 +55,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry) -> bo
     await coordinator.async_config_entry_first_refresh()
     rooms = RoomManager(hass, entry)
     await rooms.async_load()
-    entry.runtime_data = SimsonRuntime(coordinator=coordinator, api=api, calls=Calls(coordinator), rooms=rooms, ice=IceServers(entry))
+    announcer = Announcer(hass, entry, coordinator)
+    entry.runtime_data = SimsonRuntime(coordinator=coordinator, api=api, calls=Calls(coordinator), rooms=rooms, ice=IceServers(entry), announcer=announcer)
     # The location comes first, because phones and rooms are placed below it.
     dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, **workspace_details(coordinator))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await _async_attach_notifications(hass, entry, token)
     _async_attach_alerts(hass, entry, coordinator)
+    announcer.start()
     coordinator.streamer.start()
     rooms.start()
     entry.async_on_unload(coordinator.streamer.stop)

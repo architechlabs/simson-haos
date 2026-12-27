@@ -43,6 +43,10 @@ MAX_CALL_DELAY = 300
 CONF_DEVICE_LINES = "device_lines"
 CONF_SELF_SETUP = "self_setup"
 MAX_LINES_PER_USER = 8
+# Numbers the user has named, one "number = name" per line.
+CONF_CONTACTS = "contacts"
+# The allow list each phone had before do not disturb replaced it.
+CONF_DND_RESTORE = "dnd_restore"
 CONF_SCAN_IDLE = "scan_interval_idle"
 CONF_SCAN_ACTIVE = "scan_interval_active"
 
@@ -60,6 +64,8 @@ EVENT_TYPES = [EVENT_INCOMING, EVENT_ANSWERED, EVENT_ENDED, EVENT_MISSED]
 
 # Fired on the Home Assistant bus for every call change, for automations.
 BUS_EVENT = "simson_call_event"
+# Fired each time one phone starts ringing, is answered or stops, with who is calling.
+BUS_PHONE_EVENT = "simson_phone_event"
 # Fired when a phone comes online, goes offline, is added or removed.
 BUS_EXTENSION_EVENT = "simson_extension_event"
 
@@ -76,3 +82,6 @@ SERVICE_CALL_NUMBER = "call_number"
 SERVICE_START_ROOM = "start_room_call"
 SERVICE_ANSWER_ROOM = "answer_room_call"
 SERVICE_END_ROOM = "end_room_call"
+SERVICE_SET_ANSWERING = "set_answering"
+SERVICE_RELEASE_PHONE = "release_phone"
+SERVICE_ANNOUNCE = "announce"

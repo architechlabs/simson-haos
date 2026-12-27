@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 from .coordinator import SimsonConfigEntry, SimsonCoordinator
-from .entity import RoomEntity, SimsonEntity, extension_device, workspace_device
+from .entity import PhoneEntity, RoomEntity, SimsonEntity, extension_device, workspace_device
 from .const import CONF_BROWSER_EXTENSION, CONF_BROWSER_TRANSFER_CODE, CONF_SITE_NAME, DEFAULT_BROWSER_EXTENSION
 from .model import Workspace, last_call_time, parse_timestamp
 from .room.manager import Room
@@ -34,7 +34,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry, async
         data = coordinator.data
         wanted = [(SimsonNumber, item.id) for item in (*data.numbers, *data.whatsapp)]
         wanted += [(SimsonLine, line["id"]) for line in data.outbound_routes]
-        wanted += [(SimsonPhoneCall, ext.id) for ext in data.extensions.values() if not ext.gateway]
+        wanted += [(build, ext.id) for ext in data.extensions.values() if not ext.gateway for build in (SimsonPhoneCall, PhoneLastCaller)]
         fresh = [item for item in dict.fromkeys(wanted) if item not in known]
         known.update(fresh)
         if fresh:
@@ -274,6 +274,25 @@ class SimsonPhoneCall(SimsonEntity, SensorEntity):
     def native_value(self) -> str | None:
         phone = self.coordinator.data.extensions.get(self._id)
         return self.coordinator.phone_state(phone.extension) if phone else None
+
+
+class PhoneLastCaller(PhoneEntity, SensorEntity):
+    """Who called this phone last, since Home Assistant started."""
+
+    _attr_icon = "mdi:account-voice"
+
+    def __init__(self, coordinator: SimsonCoordinator, extension_id: str) -> None:
+        super().__init__(coordinator, extension_id, "last_caller")
+
+    @property
+    def native_value(self) -> str | None:
+        last = self.coordinator.last_callers.get(self.extension_id)
+        return str(last["caller_name"])[:255] if last else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        last = self.coordinator.last_callers.get(self.extension_id) or {}
+        return {key: last.get(key) for key in ("caller_number", "caller_type", "line_name", "line_number", "auto_answer", "call_id")}
 
 
 class RoomCall(RoomEntity, SensorEntity):

@@ -23,6 +23,7 @@ class Extension:
     codecs: tuple[str, ...] = ("PCMU", "PCMA")
     observed_at: str | None = None  # when presence last saw it
     registration_realm: str | None = None
+    answering: dict[str, Any] | None = None  # who may ring it and when it picks up by itself
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,7 @@ class Workspace:
     total_calls: int = 0
     answered_calls: int = 0
     outbound_routes: list[dict[str, Any]] = field(default_factory=list)
+    lines: dict[str, dict[str, Any]] = field(default_factory=dict)  # route id -> line that receives calls
 
 
 def _whatsapp_label(item: WhatsAppNumber) -> str:
@@ -155,6 +157,24 @@ def outbound_routes(snapshot: dict, extensions: dict[str, Extension], numbers: l
     return sorted(routes, key=lambda route: (route["name"].casefold(), route["prefix"], route["id"]))
 
 
+def incoming_lines(snapshot: dict[str, Any], extensions: dict[str, Extension],
+                   whatsapp: list[WhatsAppNumber] | None = None) -> dict[str, dict[str, Any]]:
+    """Name every route that receives calls, so a ringing phone can say which line."""
+    by_gateway = {item.gateway_id: item for item in whatsapp or [] if item.gateway_id}
+    result: dict[str, dict[str, Any]] = {}
+    for group in snapshot.get("gateway_route_sets", []):
+        for route in group.get("routes", []):
+            inbound = route.get("inbound")
+            gateway = extensions.get(route.get("gateway_endpoint_id"))
+            if not inbound or not gateway or not route.get("id"):
+                continue
+            linked = by_gateway.get(gateway.id)
+            result[route["id"]] = {"name": _whatsapp_label(linked) if linked else gateway.name,
+                                   "number": linked.number if linked else inbound.get("number") or "",
+                                   "kind": "whatsapp" if linked else "trunk"}
+    return result
+
+
 def inbound_phones(snapshot: dict[str, Any], extensions: dict[str, Extension]) -> dict[str, list[str]]:
     """Which phones each incoming number rings, in ringing order."""
     result: dict[str, list[str]] = {}
@@ -189,6 +209,7 @@ def build_extensions(snapshot: dict[str, Any], presence: dict[str, Any]) -> dict
             codecs=tuple(item.get("codecs") or ("PCMU", "PCMA")),
             observed_at=observed.get("observed_at"),
             registration_realm=observed.get("registration_realm"),
+            answering=item.get("answering") or None,
         )
     return result
 
@@ -400,3 +421,62 @@ def parse_live_event(data: Any) -> CallEvent | None:
         connected_seconds=0,
     )
     return CallEvent(kind, info, _party(data.get("from")), _party(data.get("to")), seq)
+
+
+RING_KINDS = {"phone_ringing": "ringing", "phone_answered": "answered", "phone_ended": "ended", "phone_missed": "missed"}
+
+
+@dataclass(frozen=True)
+class Party:
+    """A phone of this location on a call."""
+
+    id: str
+    extension: str
+    name: str
+
+
+@dataclass(frozen=True)
+class RingEvent:
+    """One ringing phone changed, whatever made it ring."""
+
+    kind: str  # ringing | answered | ended | missed
+    call_id: str
+    leg_id: str
+    seq: int
+    phone: Party
+    caller_kind: str  # phone | line | app
+    source: Party | None = None  # the calling phone
+    line_id: str | None = None
+    number: str = ""
+    name: str = ""
+    auto_answer: bool = False
+    occurred_at: str | None = None
+
+
+def _phone(value: Any) -> Party | None:
+    if not isinstance(value, dict):
+        return None
+    parts = [value.get(key) for key in ("id", "extension", "name")]
+    return Party(*parts) if all(isinstance(part, str) for part in parts) else None
+
+
+def parse_ring_event(data: Any) -> RingEvent | None:
+    """Turn one stream message about a ringing phone into an event, or None."""
+    if not isinstance(data, dict):
+        return None
+    kind = RING_KINDS.get(str(data.get("kind")))
+    call_id, leg_id, seq = data.get("call_id"), data.get("offer_id"), data.get("seq")
+    phone, caller = _phone(data.get("to")), data.get("caller")
+    if (kind is None or phone is None or not isinstance(caller, dict) or not isinstance(call_id, str)
+            or not isinstance(leg_id, str) or isinstance(seq, bool) or not isinstance(seq, int)):
+        return None
+
+    def text(source: dict, key: str) -> str:
+        value = source.get(key)
+        return value if isinstance(value, str) else ""
+
+    return RingEvent(
+        kind=kind, call_id=call_id, leg_id=leg_id, seq=seq, phone=phone, caller_kind=text(caller, "kind") or "app",
+        source=_phone(data.get("from")), line_id=text(caller, "line_id") or None, number=text(caller, "number"),
+        name=text(caller, "name"), auto_answer=data.get("auto_answer") is True, occurred_at=text(data, "occurred_at") or None,
+    )

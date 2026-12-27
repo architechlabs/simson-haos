@@ -8,12 +8,14 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import EVENT_TYPES
 from .coordinator import SimsonConfigEntry, SimsonCoordinator
-from .entity import workspace_device
-from .model import CallEvent
+from .entity import PhoneEntity, for_each_phone, workspace_device
+from .model import CallEvent, RingEvent
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
-    async_add_entities([SimsonCallEvents(entry.runtime_data.coordinator)])
+    coordinator = entry.runtime_data.coordinator
+    async_add_entities([SimsonCallEvents(coordinator)])
+    for_each_phone(entry, async_add_entities, lambda phone: [PhoneRinging(coordinator, phone)])
 
 
 class SimsonCallEvents(EventEntity):
@@ -39,5 +41,30 @@ class SimsonCallEvents(EventEntity):
             "call_id": call.id, "phase": call.phase, "started_at": call.started_at, "connected_at": call.connected_at, "ended_at": call.ended_at, "connected_seconds": call.connected_seconds,
             "caller_extension": event.caller["extension"] if event.caller else None, "caller_name": event.caller["name"] if event.caller else None,
             "callee_extension": event.callee["extension"] if event.callee else None, "callee_name": event.callee["name"] if event.callee else None,
+        })
+        self.async_write_ha_state()
+
+
+class PhoneRinging(PhoneEntity, EventEntity):
+    """Fires when this phone starts ringing, is answered or stops, whoever is calling."""
+
+    _attr_icon = "mdi:phone-ring-outline"
+    _attr_event_types = ["ringing", "answered", "ended", "missed"]
+
+    def __init__(self, coordinator: SimsonCoordinator, extension_id: str) -> None:
+        super().__init__(coordinator, extension_id, "ringing")
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(self.coordinator.async_add_ring_listener(self._handle))
+
+    @callback
+    def _handle(self, ring: RingEvent) -> None:
+        if ring.phone.id != self.extension_id:
+            return
+        said = self.coordinator.describe_caller(ring)
+        self._trigger_event(ring.kind, {
+            "caller_name": said["caller"], "caller_number": said["caller_number"], "caller_type": ring.caller_kind,
+            "line_name": said["line"] or None, "auto_answer": ring.auto_answer, "call_id": ring.call_id,
         })
         self.async_write_ha_state()

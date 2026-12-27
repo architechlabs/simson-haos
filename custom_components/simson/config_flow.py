@@ -7,15 +7,21 @@ from collections.abc import Mapping
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry, ConfigFlowResult, OptionsFlow
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry, ConfigFlowResult, ConfigSubentryFlow, OptionsFlow, SubentryFlowResult
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import config_entry_oauth2_flow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.selector import SelectOptionDict, SelectSelector, SelectSelectorConfig, SelectSelectorMode
+from homeassistant.helpers.selector import (
+    BooleanSelector, EntitySelector, EntitySelectorConfig, NumberSelector, NumberSelectorConfig, NumberSelectorMode, SelectOptionDict,
+    SelectSelector, SelectSelectorConfig, SelectSelectorMode, TemplateSelector, TextSelector, TextSelectorConfig, TimeSelector,
+)
 
+from .announce_rules import DEFAULT_MESSAGE, EVENTS, MAX_REPEAT, MAX_REPEATS
+from .announcer import SUBENTRY_ANNOUNCEMENT
 from .api import SimsonApi, SimsonError
 from .const import (
-    API_BASE, CONF_BROWSER_EXTENSION, CONF_BROWSER_TRANSFER_CODE, CONF_DEFAULT_EXTENSION, CONF_SCAN_ACTIVE, CONF_SCAN_IDLE,
+    API_BASE, CONF_BROWSER_EXTENSION, CONF_CONTACTS, CONF_BROWSER_TRANSFER_CODE, CONF_DEFAULT_EXTENSION, CONF_SCAN_ACTIVE, CONF_SCAN_IDLE,
     CONF_SELF_SETUP, CONF_SITE_ID, CONF_SITE_NAME, CONF_TENANT_ID, CONF_TENANT_NAME, DEFAULT_BROWSER_EXTENSION, DOMAIN,
 )
 from .oauth import SimsonOAuth2Implementation
@@ -28,7 +34,78 @@ _CALL_SETTINGS = (
     CONF_SCAN_IDLE,
     CONF_SCAN_ACTIVE,
     CONF_SELF_SETUP,
+    CONF_CONTACTS,
 )
+
+
+def _many(options: list[tuple[str, str]], **config: Any) -> SelectSelector:
+    return SelectSelector(SelectSelectorConfig(options=[SelectOptionDict(value=value, label=label) for value, label in options],
+                                               multiple=True, mode=SelectSelectorMode.DROPDOWN, **config))
+
+
+def announcement_schema(coordinator: Any, current: Mapping[str, Any]) -> vol.Schema:
+    """The form for one announcement, filled with what it has now."""
+    data = coordinator.data if coordinator else None
+    phones = [(ext.id, f"{ext.extension} {ext.name}".strip()) for ext in data.extensions.values() if not ext.gateway] if data else []
+    lines = [(f"line:{key}", f"{line['name']} {line['number']}".strip()) for key, line in data.lines.items()] if data else []
+    callers = [("phones", "Any phone of this location"), ("outside", "Any outside caller"), ("app", "Calls started by apps"),
+               *lines, *[(f"phone:{key}", f"Phone {label}") for key, label in phones]]
+
+    def keep(key: str) -> dict[str, Any]:
+        return {"description": {"suggested_value": current[key]}} if current.get(key) not in (None, "", []) else {}
+
+    number = lambda low, high, unit, mode=NumberSelectorMode.BOX: NumberSelector(  # noqa: E731
+        NumberSelectorConfig(min=low, max=high, step=1, unit_of_measurement=unit, mode=mode))
+    more = vol.Schema({
+        vol.Optional("phones", **keep("phones")): _many(phones),
+        vol.Optional("callers", **keep("callers")): _many(callers),
+        vol.Optional("volume", **keep("volume")): number(0, 100, "%", NumberSelectorMode.SLIDER),
+        vol.Optional("chime", **keep("chime")): TextSelector(),
+        vol.Optional("repeat_every", default=current.get("repeat_every", 0)): number(0, MAX_REPEAT, "s"),
+        vol.Optional("repeat_times", default=current.get("repeat_times", 3)): number(1, MAX_REPEATS, "x"),
+        vol.Optional("quiet_start", **keep("quiet_start")): TimeSelector(),
+        vol.Optional("quiet_end", **keep("quiet_end")): TimeSelector(),
+        vol.Optional("condition", **keep("condition")): TemplateSelector(),
+        vol.Optional("language", **keep("language")): TextSelector(TextSelectorConfig()),
+        vol.Optional("enabled", default=current.get("enabled", True)): BooleanSelector(),
+    })
+    return vol.Schema({
+        vol.Required("name", default=current.get("name", "Incoming call")): TextSelector(),
+        vol.Required("events", default=current.get("events", ["ringing"])): _many([(event, event) for event in EVENTS], translation_key="announce_events"),
+        vol.Required("speakers", **keep("speakers")): EntitySelector(EntitySelectorConfig(domain="media_player", multiple=True)),
+        vol.Optional("tts_engine", **keep("tts_engine")): EntitySelector(EntitySelectorConfig(domain="tts")),
+        vol.Required("message", default=current.get("message", DEFAULT_MESSAGE)): TemplateSelector(),
+        vol.Required("more"): section(more, {"collapsed": True}),
+    })
+
+
+def announcement_values(user_input: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """Title and stored settings from a submitted form."""
+    data = {key: value for key, value in user_input.items() if key not in ("name", "more")}
+    data.update(user_input.get("more", {}))
+    data = {key: value for key, value in data.items() if value not in (None, "", [])}
+    return str(user_input["name"]).strip() or "Announcement", data
+
+
+class AnnouncementFlow(ConfigSubentryFlow):
+    """Add or change one call announcement."""
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        if user_input is not None:
+            title, data = announcement_values(user_input)
+            return self.async_create_entry(title=title, data=data)
+        return self.async_show_form(step_id="user", data_schema=announcement_schema(self._coordinator(), {}))
+
+    async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        item = self._get_reconfigure_subentry()
+        if user_input is not None:
+            title, data = announcement_values(user_input)
+            return self.async_update_and_abort(self._get_entry(), item, title=title, data=data)
+        return self.async_show_form(step_id="reconfigure", data_schema=announcement_schema(self._coordinator(), {**item.data, "name": item.title}))
+
+    def _coordinator(self) -> Any:
+        runtime = getattr(self._get_entry(), "runtime_data", None)
+        return runtime.coordinator if runtime else None
 
 
 def _select(options: list[tuple[str, str]]) -> SelectSelector:
@@ -52,6 +129,7 @@ class SimsonOptionsFlow(OptionsFlow):
             vol.Optional(CONF_BROWSER_TRANSFER_CODE, description={"suggested_value": current.get(CONF_BROWSER_TRANSFER_CODE, "")}):
                 vol.All(str, vol.Match(r"^(?:\*[0-9]{1,4})?\Z")),
             vol.Optional(CONF_DEFAULT_EXTENSION, description={"suggested_value": current.get(CONF_DEFAULT_EXTENSION)}): str,
+            vol.Optional(CONF_CONTACTS, description={"suggested_value": current.get(CONF_CONTACTS, "")}): TextSelector(TextSelectorConfig(multiline=True)),
             vol.Optional(CONF_SCAN_IDLE, default=current.get(CONF_SCAN_IDLE, 30)): vol.All(vol.Coerce(int), vol.Range(min=10, max=600)),
             vol.Optional(CONF_SCAN_ACTIVE, default=current.get(CONF_SCAN_ACTIVE, 4)): vol.All(vol.Coerce(int), vol.Range(min=2, max=60)),
         })
@@ -83,6 +161,11 @@ class SimsonFlowHandler(config_entry_oauth2_flow.AbstractOAuth2FlowHandler, doma
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> SimsonOptionsFlow:
         return SimsonOptionsFlow()
+
+    @classmethod
+    @callback
+    def async_get_supported_subentry_types(cls, config_entry: ConfigEntry) -> dict[str, type[ConfigSubentryFlow]]:
+        return {SUBENTRY_ANNOUNCEMENT: AnnouncementFlow}
 
     async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
         return await self.async_step_reauth_confirm()

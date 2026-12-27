@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from homeassistant.core import callback
@@ -49,6 +50,57 @@ class SimsonEntity(CoordinatorEntity[SimsonCoordinator]):
 
     def __init__(self, coordinator: SimsonCoordinator) -> None:
         super().__init__(coordinator)
+
+
+class PhoneEntity(SimsonEntity):
+    """Base for everything on one phone's device."""
+
+    def __init__(self, coordinator: SimsonCoordinator, extension_id: str, key: str) -> None:
+        super().__init__(coordinator)
+        self.extension_id = extension_id
+        self._attr_unique_id = f"{extension_id}_{key}"
+        self._attr_translation_key = f"phone_{key}"
+        self._attr_device_info = extension_device(coordinator, coordinator.data.extensions[extension_id])
+
+    @property
+    def phone(self) -> Extension | None:
+        return self.coordinator.data.extensions.get(self.extension_id)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.phone is not None
+
+
+class PhoneSetting(PhoneEntity):
+    """One of a phone's answering rules, kept in Simson."""
+
+    def __init__(self, entry: SimsonConfigEntry, extension_id: str, key: str) -> None:
+        super().__init__(entry.runtime_data.coordinator, extension_id, key)
+        self.calls = entry.runtime_data.calls
+
+    @property
+    def rules(self) -> dict[str, Any] | None:
+        phone = self.phone
+        return phone.answering if phone else None
+
+
+def for_each_phone(entry: SimsonConfigEntry, add: Callable[[list], None], build: Callable[[str], list]) -> None:
+    """Create entities for every phone, now and as phones are added in Simson."""
+    coordinator = entry.runtime_data.coordinator
+    known: set[str] = set()
+
+    def add_new() -> None:
+        fresh = []
+        for extension_id, extension in coordinator.data.extensions.items():
+            if extension.gateway or extension_id in known:
+                continue
+            known.add(extension_id)
+            fresh.extend(build(extension_id))
+        if fresh:
+            add(fresh)
+
+    add_new()
+    entry.async_on_unload(coordinator.async_add_listener(add_new))
 
 
 class SimsonSetting(SimsonEntity):

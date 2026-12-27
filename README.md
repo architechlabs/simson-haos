@@ -1,8 +1,8 @@
 # Simson for Home Assistant
 
 Make and answer calls from Home Assistant, with video. Turn any camera,
-microphone, speaker and TV in the house into a phone. Use every Simson phone,
-trunk, SIM and WhatsApp number in automations.
+microphone, speaker and TV in the house into a phone. Hear on your speakers who is
+calling. Use every Simson phone, trunk, SIM and WhatsApp number in automations.
 
 Home Assistant signs in to Simson directly. There is no add-on to install.
 
@@ -58,8 +58,9 @@ data:
 | Device | What it offers |
 |---|---|
 | **Your location** | Call state, who is calling, number to call, outgoing line, calling phone, ring time and delay, buttons to call and to end calls, call events |
-| **Each phone** | Registered or not, and whether it is in a call |
-| **Each trunk, SIM gateway and WhatsApp line** | Online, its number, calls in progress |
+| **Each phone** | Registered or not, idle, ringing or in a call, last caller, ringing events, do not disturb, whom it answers by itself and after how long, and buttons to call it, call it on loudspeaker and hang up |
+| **Each trunk, SIM gateway and WhatsApp line** | Online, offline or available, its number and dial code, and the phones that may use it |
+| **Each number** | The phones it rings and the line it calls out on |
 | **Each room** | Its call, start, answer and end buttons, camera, microphone, speaker, screen, who to call, answer by itself, incoming video as a camera |
 
 ```yaml
@@ -68,6 +69,97 @@ data:
   number: "+919876543210"
   line: WhatsApp Reception   # or a trunk or SIM gateway; leave out to choose automatically
 ```
+
+To call someone on WhatsApp or a trunk and have a desk phone pick up by itself:
+
+```yaml
+action: simson.call_number
+data:
+  number: "+919876543210"
+  line: WhatsApp Reception
+  from_extension: "1201"
+  answer_automatically: caller   # none, caller, called or both
+  max_duration: 120              # hang up after two minutes
+```
+
+`answer_automatically` and `max_duration` also work with `simson.call` and
+`simson.call_extension`. Home Assistant ends a timed call, so it has to keep running.
+
+## How a phone answers
+
+Each phone's device page has **Do not disturb**, **Answers by itself** (nobody,
+everyone or outside callers), **Answer delay**, **Answer app calls by itself** and
+**Allow auto answer requests**. For particular phones or lines use one action:
+
+```yaml
+action: simson.set_answering
+data:
+  phone: "1201"
+  ring_from: ["1202", "outside"]   # anyone, outside, nobody, extensions or line names
+  answer_from: ["1202"]            # answer these by itself
+  delay: 2
+```
+
+Whatever you leave out stays as it is. Simson applies these rules, so they work when
+Home Assistant is off. Answering by itself, and on the loudspeaker, needs a phone that
+supports it; look for auto answer or intercom in the phone's own settings and try it once.
+
+## Say who is calling
+
+Open **Settings → Devices & services → Simson → Add announcement**. Choose the
+speakers and when to speak: when a phone rings, when someone answers, when a phone
+answers by itself, when nobody answers or when the call ends. Under **More choices**
+you can limit it to certain phones or callers, set the volume, play a sound first,
+repeat while it rings, keep quiet at night or add your own condition.
+
+The message is a template:
+
+| Word | Meaning |
+|---|---|
+| `caller` | Your name for the number, else the name sent with the call, else the number |
+| `caller_name`, `caller_number`, `caller_number_spoken` | The parts on their own; the spoken one is read digit by digit |
+| `caller_type` | `phone`, `line` (from outside) or `app` |
+| `phone`, `phone_extension`, `phones` | The phone that rings, or all of them |
+| `line`, `line_number` | The number or line the call came in on |
+| `auto_answer`, `event` | Whether it answers by itself, and what happened |
+
+```jinja
+{% if caller_type == 'line' %}Outside call from {{ caller }} on {{ line }}{% else %}{{ caller }} is calling {{ phones }}{% endif %}
+```
+
+To name numbers, open the Simson options and add one per line under **Names for
+numbers**, such as `9812345678 = Grandma`.
+
+To speak something right now, from any automation:
+
+```yaml
+action: simson.announce
+data:
+  speakers: media_player.kitchen
+  message: Dinner is ready
+  volume: 50
+```
+
+`simson.release_phone` hangs up every call of one phone.
+
+## Trigger on a ringing phone
+
+Every phone has a **Ringing** event entity. The `simson_phone_event` bus event fires
+for all of them, including calls from trunks, gateways and WhatsApp:
+
+```yaml
+trigger:
+  - platform: event
+    event_type: simson_phone_event
+    event_data: {event: ringing, phone_extension: "1201", caller_type: line}
+action:
+  - service: light.turn_on
+    target: {entity_id: light.desk}
+    data: {flash: short}
+```
+
+It carries `caller_name`, `caller_number`, `caller_type`, `calling_extension`,
+`line_name`, `line_number`, `phone_name`, `phone_extension`, `auto_answer` and `call_id`.
 
 ## If something does not work
 
@@ -151,9 +243,9 @@ The connection shows these scopes on the consent screen:
 |---|---|
 | `workspace.read` | See locations, phones and who is online |
 | `calls.read` | Read call history and active calls |
-| `calls.control` | Start and end calls |
+| `calls.control` | Start and end calls, and set how phones answer |
 | `automations.run` | List and run saved call presets |
-| `events.read` | Receive live call events |
+| `events.read` | Receive live call events, including which phones ring and who is calling |
 | `phones.connect` | Give this home's devices and rooms their own extension |
 
 Home Assistant acts as you: it can never do more than your Simson role allows.
@@ -224,7 +316,8 @@ action:
 ```
 
 `caller_*` and `callee_*` are filled for calls started from Simson. Calls that
-come from outside carry `null` for both. When the stream drops, the integration
+come from outside carry `null` for both; use `simson_phone_event` to learn who is
+calling. When the stream drops, the integration
 reconnects and requests available events after its last cursor. Normal refreshing
 continues to check call state while the stream is unavailable. Connections
 made before this feature need **Reconfigure / sign in again** once to grant

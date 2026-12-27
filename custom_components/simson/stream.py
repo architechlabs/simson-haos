@@ -10,7 +10,7 @@ from collections.abc import Callable
 from homeassistant.core import HomeAssistant
 
 from .api import SimsonApi, SimsonAuthError, SimsonError, SimsonNotFound, SimsonPermissionError
-from .model import CallEvent, parse_live_event
+from .model import CallEvent, RingEvent, parse_live_event, parse_ring_event
 from .sse import backoff_seconds
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,7 +25,7 @@ class EventStreamer:
         api: SimsonApi,
         tenant: str,
         *,
-        on_event: Callable[[CallEvent], None],
+        on_event: Callable[[CallEvent | RingEvent], None],
         on_state: Callable[[bool], None],
         on_auth_failed: Callable[[], None],
     ) -> None:
@@ -65,9 +65,10 @@ class EventStreamer:
                     if message.event != "call":
                         continue
                     try:
-                        event = parse_live_event(json.loads(message.data))
+                        data = json.loads(message.data)
                     except ValueError:
                         continue
+                    event = parse_live_event(data) or parse_ring_event(data)
                     if event is not None:
                         self._on_event(event)
                 # The server closes a stream after a few minutes on purpose: reconnect at once.

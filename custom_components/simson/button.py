@@ -9,7 +9,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .api import SimsonError
 from .coordinator import SimsonConfigEntry, SimsonCoordinator
-from .entity import RoomEntity, SimsonEntity, SimsonSetting, extension_device, workspace_device
+from .entity import PhoneSetting, RoomEntity, SimsonEntity, SimsonSetting, extension_device, for_each_phone, workspace_device
 from .resolve import ResolveError, default_caller, find_automation, plan_call, runnable
 from .room.manager import Room
 
@@ -34,6 +34,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry, async
             async_add_entities(fresh)
 
     async_add_entities([SimsonCallNumber(entry), SimsonEndCalls(entry)])
+    for_each_phone(entry, async_add_entities, lambda phone: [PhoneCallSpeaker(entry, phone), PhoneHangUp(entry, phone)])
     entry.runtime_data.rooms.on_added(lambda room: async_add_entities([
         RoomButton(room, "start", "mdi:phone"), RoomButton(room, "answer", "mdi:phone-incoming"), RoomButton(room, "end", "mdi:phone-hangup")]))
     _add_new()
@@ -129,3 +130,32 @@ class SimsonPresetButton(SimsonEntity, ButtonEntity):
         except (ResolveError, SimsonError) as error:
             raise HomeAssistantError(str(error)) from error
         await self.coordinator.async_request_refresh()
+
+
+class PhoneCallSpeaker(PhoneSetting, ButtonEntity):
+    """Calls this phone from the default phone and asks it to answer on its loudspeaker."""
+
+    _attr_icon = "mdi:bullhorn-outline"
+
+    def __init__(self, entry: SimsonConfigEntry, extension_id: str) -> None:
+        super().__init__(entry, extension_id, "call_speaker")
+
+    @property
+    def available(self) -> bool:
+        phone = self.phone
+        return super().available and phone.enabled and self.coordinator.data.media_node_id is not None
+
+    async def async_press(self) -> None:
+        await self.calls.place(self.phone.extension, delay=0, target_auto=True)
+
+
+class PhoneHangUp(PhoneSetting, ButtonEntity):
+    """Ends the calls this phone is in."""
+
+    _attr_icon = "mdi:phone-hangup-outline"
+
+    def __init__(self, entry: SimsonConfigEntry, extension_id: str) -> None:
+        super().__init__(entry, extension_id, "hang_up")
+
+    async def async_press(self) -> None:
+        await self.calls.release_phone(self.phone.extension)
