@@ -794,7 +794,7 @@
         },
         "voice": {
           "name": "Voice",
-          "description": "Which voice speaks."
+          "description": "Which voice speaks English. Hindi written in Devanagari always uses the Hindi voice."
         },
         "answer_automatically": {
           "name": "Pick up by itself",
@@ -1129,8 +1129,8 @@
     "voice": {
       "options": {
         "slt": "Woman",
-        "kal": "Man, simple",
-        "awb": "Man, Scottish",
+        "kal": "Man",
+        "awb": "Man, British",
         "rms": "Man, American"
       }
     }

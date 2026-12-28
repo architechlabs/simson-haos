@@ -7,6 +7,7 @@ from collections import deque
 from collections.abc import Callable
 import ipaddress
 import logging
+import os
 from pathlib import Path
 import secrets
 import shutil
@@ -411,10 +412,14 @@ def camera_arguments(binary: str, url: str, *, video_port: int | None, audio: bo
 
     Baseline video with a keyframe each second needs no feedback from the
     receiver, so a lost packet repairs itself within a second.
+
+    Frames that are not sent are dropped before scaling, and the encoder gets
+    two threads: one per core costs more than encoding a picture this small.
     """
     arguments = [binary, "-hide_banner", "-loglevel", "error", *([] if snapshots else ["-nostdin"]), *_source(url, snapshots)]
     if video_port:
-        arguments += ["-map", "0:v:0", "-an", "-vf", "scale=w='min(960,iw)':h=-2,fps=15,format=yuv420p", "-c:v", "libx264", "-preset", "ultrafast",
+        # Without this ffmpeg describes an RTP-only output on stdout, where the sound is read.
+        arguments += ["-sdp_file", os.devnull, "-map", "0:v:0", "-an", "-vf", "fps=15,scale=w='min(960,iw)':h=-2:flags=fast_bilinear,format=yuv420p", "-c:v", "libx264", "-threads", "2", "-preset", "ultrafast",
                       "-tune", "zerolatency", "-profile:v", "baseline", "-level:v", "3.1", "-g", "15", "-keyint_min", "15", "-sc_threshold", "0",
                       "-b:v", "900k", "-maxrate", "1000k", "-bufsize", "500k", "-bsf:v", "dump_extra=freq=keyframe",
                       "-f", "rtp", "-payload_type", "96", f"rtp://127.0.0.1:{video_port}?pkt_size=1200"]

@@ -1,7 +1,9 @@
 """SRTP against the published vectors, and SDP in the shapes the Simson voice server sends."""
 
 import asyncio
+import shutil
 import struct
+import subprocess
 
 import pytest
 
@@ -103,6 +105,36 @@ def test_a_tv_starts_only_when_two_parts_are_complete(tmp_path):
     assert not media.picture_ready(str(tmp_path))
     playlist.write_text("#EXTM3U\n#EXTINF:1.0,\n00000.ts\n#EXTINF:1.0,\n00001.ts\n")
     assert media.picture_ready(str(tmp_path))
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_a_picture_only_camera_writes_nothing_where_sound_is_read(tmp_path):
+    clip = str(tmp_path / "clip.mp4")
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=15", "-t", "1", clip], check=True)
+    arguments = media.camera_arguments("ffmpeg", clip, video_port=media.free_udp_port(), audio=False)
+    result = subprocess.run(arguments, capture_output=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == b"", "the engine plays this output as the room's microphone"
+
+
+def test_a_full_hd_camera_is_reduced_cheaply():
+    arguments = media.camera_arguments("ffmpeg", "rtsp://camera/main", video_port=5004, audio=True)
+    picture = arguments[arguments.index("-vf") + 1]
+    assert picture.startswith("fps=15,scale="), "frames that are thrown away must not be scaled first"
+    assert arguments[arguments.index("libx264") + 1:][:2] == ["-threads", "2"], "one thread per core costs more than the picture does"
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
+def test_a_full_hd_camera_arrives_as_small_h264(tmp_path):
+    clip, received = str(tmp_path / "clip.mp4"), str(tmp_path / "received.h264")
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=1920x1080:rate=25", "-t", "4", "-g", "5", clip], check=True)  # Probing drops the start.
+    arguments = media.camera_arguments("ffmpeg", clip, video_port=5004, audio=False)
+    session = arguments.index("-sdp_file")  # Only an RTP output can be described.
+    del arguments[session:session + 2]
+    subprocess.run([*arguments[:arguments.index("-f")], "-f", "h264", received], check=True, timeout=60)
+    shown = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=profile,width,height", "-of", "csv=p=0", received],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    assert shown == "Constrained Baseline,960,540"
 
 
 def test_the_tv_output_exists_only_for_a_tv():
