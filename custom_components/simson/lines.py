@@ -19,6 +19,7 @@ DEVICE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0
 PATH = re.compile(r"^/(?!/)[A-Za-z0-9_/-]{1,120}$")
 _NAME_LENGTH = 60
 _STUN = [{"urls": ["stun:stun.cloudflare.com:3478"]}]
+APPROVE = "A Home Assistant admin has to sign in to Simson once more: Settings, Devices & services, Simson, Reconfigure."
 
 
 class LineError(Exception):
@@ -32,6 +33,14 @@ class LineError(Exception):
 def can_connect(entry: SimsonConfigEntry) -> bool:
     """Whether the Simson sign-in includes making lines. Sign-ins from before 0.2.0 do not."""
     return SCOPE_CONNECT in str((entry.data.get("token") or {}).get("scope") or "").split()
+
+
+def ask_for_approval(hass: HomeAssistant, entry: SimsonConfigEntry) -> bool:
+    """Whether lines can be made. When not, Home Assistant is told to offer the sign-in."""
+    if can_connect(entry):
+        return True
+    entry.async_start_reauth(hass)
+    return False
 
 
 def owned_lines(entry: SimsonConfigEntry, user_id: str) -> dict[str, dict[str, Any]]:
@@ -59,9 +68,8 @@ def line_name(user: User, device: str) -> str:
 async def async_new_password(hass: HomeAssistant, entry: SimsonConfigEntry, device: str, name: str, kind: str, public_key: str) -> dict[str, Any]:
     """Ask Simson for a line. Every failure explains what to do next."""
     coordinator = entry.runtime_data.coordinator
-    if not can_connect(entry):
-        entry.async_start_reauth(hass)
-        raise LineError("sign_in", "An administrator needs to approve this once: Settings, Devices & services, Simson, Sign in again.")
+    if not ask_for_approval(hass, entry):
+        raise LineError("sign_in", APPROVE)
     try:
         return await coordinator.api.connect_line(coordinator.tenant_id, coordinator.site_id, device, name, kind, public_key)
     except SimsonPermissionError as error:

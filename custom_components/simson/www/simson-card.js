@@ -7,7 +7,7 @@
 //  3. starts the call runtime and loads dashboard controls only when needed.
 // Everything heavy lives in simson-card-core.js (cards) and simson-runtime.js
 // (global call layer). Keep this file small and dependency free.
-const VERSION = "0.4.1";
+const VERSION = "0.4.2";
 // The first room studio stays available, but no page waits for it.
 (window.requestIdleCallback ?? ((task) => setTimeout(task, 1_500)))(() => { void import("./room-cards.js").catch(() => {}); });
 

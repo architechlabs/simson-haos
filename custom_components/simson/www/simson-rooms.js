@@ -50,6 +50,9 @@ button.main:hover:not(:disabled),button.good:hover,button.bad:hover{filter:brigh
 time{font-variant-numeric:tabular-nums}
 .notice{padding:10px 12px;border-radius:10px;background:color-mix(in srgb,var(--warning-color,#c77700) 12%,transparent);font-size:14px}
 .error{background:color-mix(in srgb,var(--bad) 12%,transparent)}
+.approve{display:grid;gap:12px}
+a.main{display:flex;align-items:center;justify-content:center;min-height:48px;padding:8px 22px;border-radius:12px;background:var(--accent);color:var(--text-primary-color,#fff);font-weight:600;text-decoration:none}
+a.main:hover{filter:brightness(.92)}a.main:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .settings{display:grid;gap:16px}
 .check{display:flex;align-items:center;gap:10px;min-height:36px;font-size:14px;font-weight:400}.check input{flex:none;width:18px;height:18px;margin:0;accent-color:var(--accent)}
 fieldset{display:grid;margin:0;padding:0;border:0}legend{padding:0;font-size:13px;font-weight:500}
@@ -218,22 +221,34 @@ class SimsonRoomCard extends HTMLElement {
 
   _content(site, room, found) {
     const title = this._config.title || room?.name || "Rooms";
-    const problem = this._message || room?.problem;
+    const approve = this._approve();
+    // The sign-in notice already explains why a room cannot connect.
+    const problem = this._message || !approve && room?.problem;
     const head = (state, ready) => el("header", {}, this.brandImage?.(), el("div", { class: "who" }, el("h2", {}, title), state && el("p", { class: "state", role: "status", "data-ready": String(ready) }, state)),
       room && this._admin && !this._adding && room.call === "idle" && el("button", { class: "icon", id: "settings", type: "button", "aria-label": this._open ? "Close settings" : "Room settings", "aria-expanded": String(this._open), onclick: () => { this._open = !this._open; this._draw(); } }, icon(this._open ? "close" : "cog-outline")));
     const notice = problem && el("p", { class: `notice${this._message ? " error" : ""}`, role: "alert" }, problem);
     if (!site) return [head(), el("p", { class: "quiet" }, "Connect a Simson location in Home Assistant first.")];
     if (!this._data) return [head("Loading", false), notice];
-    if (this._adding || !room) return [head(), this._first(notice)];
+    if (this._adding || !room) return [head(), approve ?? this._first(notice)];
     const idle = room.call === "idle";
     if (idle) this._hidePicture();
     return [
       this._tabs(room),
       head(idle ? (this._open ? `Extension ${room.extension}` : lineWords[room.line] ?? "Connecting") : null, room.line === "ready"),
       idle ? null : this._live(room, found),
+      approve,
       notice,
       idle && (this._open && this._admin ? this._settings(room, found) : [this._unfinished(room), this._dial(room, found)]),
     ];
+  }
+
+  // Older sign-ins cannot make rooms. Say where to go before anything is typed.
+  _approve() {
+    if (this._data?.can_connect !== false) return null;
+    if (!this._admin) return el("p", { class: "notice", role: "alert" }, "Rooms need one more sign-in. Ask whoever manages your Home Assistant to open Settings, Devices & services, Simson, Reconfigure.");
+    return el("div", { class: "approve" },
+      el("p", { class: "notice", role: "alert" }, "Rooms need you to sign in to Simson once more. Open Simson settings, press Reconfigure next to Simson, and sign in."),
+      el("a", { class: "main", href: "/config/integrations/integration/simson" }, "Open Simson settings"));
   }
 
   _tabs(room) {

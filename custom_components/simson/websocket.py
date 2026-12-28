@@ -12,7 +12,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .const import CONF_SELF_SETUP, DOMAIN
 from .coordinator import SimsonConfigEntry
-from .lines import DEVICE, LineError, async_connect, async_release, can_connect, owned_lines
+from .lines import DEVICE, LineError, ask_for_approval, async_connect, async_release, can_connect, owned_lines
 
 _ENTRY = {vol.Required("config_entry_id"): vol.All(str, vol.Length(max=64))}
 _DEVICE = vol.All(str, vol.Match(DEVICE))
@@ -93,6 +93,7 @@ def _watch_rooms(hass: HomeAssistant, connection: Any, message: dict[str, Any]) 
     def send() -> None:
         connection.send_message(websocket_api.event_message(message["id"], {"rooms": _rooms(entry), "can_connect": can_connect(entry)}))
 
+    ask_for_approval(hass, entry)  # So that the card can lead straight to it.
     connection.subscriptions[message["id"]] = entry.runtime_data.rooms.on_change(send)
     connection.send_result(message["id"])
     send()

@@ -126,6 +126,8 @@ async def test_refusals_say_what_to_do():
     with pytest.raises(lines.LineError) as refused:
         await lines.async_connect(HASS, old, ANNA, DEVICE, "Phone", "key", "/")
     assert refused.value.code == "sign_in" and old.reauths == 1
+    # The words name the button Home Assistant really shows.
+    assert "Devices & services, Simson, Reconfigure" in str(refused.value)
     for error, code in ((SimsonConflict("x"), "full"), (SimsonPermissionError("x"), "switched_off")):
         with pytest.raises(lines.LineError) as refused:
             await lines.async_connect(HASS, _entry(api=LineApi(error)), ANNA, DEVICE, "Phone", "key", "/")
@@ -133,6 +135,12 @@ async def test_refusals_say_what_to_do():
     with pytest.raises(lines.LineError) as refused:
         lines.check_owner(_entry({"self_setup": False}), ANNA, DEVICE)
     assert refused.value.code == "not_allowed"
+
+
+def test_opening_rooms_with_an_old_sign_in_makes_home_assistant_offer_a_new_one():
+    old, current = _entry(scope="calls.read"), _entry()
+    assert lines.ask_for_approval(HASS, old) is False and old.reauths == 1
+    assert lines.ask_for_approval(HASS, current) is True and current.reauths == 0
 
 
 async def test_the_owner_is_alerted_and_the_alert_is_cleared(monkeypatch):

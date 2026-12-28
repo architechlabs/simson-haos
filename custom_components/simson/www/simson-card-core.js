@@ -552,7 +552,7 @@ class SimsonCardImpl extends HTMLElement {
       el("div", { class: "identity" }, this.brandImage?.(), el("h2", {}, this._config.title || "Use this device as a phone")),
       el("p", { class: "note" }, "Allow the microphone, camera and notifications when asked. There is no password to type."),
       this._setupError && el("div", { class: "error", role: "alert" }, this._setupError),
-      this._setupError && this._setupSignIn && this._hass.user?.is_admin && el("a", { href: "/config/integrations/integration/simson" }, "Open the Simson integration"),
+      this._setupError && this._setupSignIn && this._hass.user?.is_admin && el("a", { href: "/config/integrations/integration/simson" }, "Open Simson settings"),
       el("button", { class: "go", type: "button", disabled: Boolean(this._settingUp), onclick: () => void this._setUpDevice() },
         this._settingUp ? "Setting up…" : this._setupError ? "Try again" : "Set up this device"),
       this._settingUp ? el("p", { class: "note", role: "status" }, this._settingUp) :
