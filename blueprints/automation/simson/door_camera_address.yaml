@@ -1,0 +1,65 @@
+blueprint:
+  name: "Simson: ring from a door camera address"
+  description: >-
+    Gives your door camera or intercom an address on your own network. When the
+    camera opens it, for example on an unknown face, the door phone rings the
+    phone you choose, with picture. The address is
+    http://YOUR-HOME-ASSISTANT:8123/api/webhook/ followed by your secret word.
+    It works without internet at the camera. Outside your network, use the door
+    camera link from the Simson dashboard instead.
+  domain: automation
+  source_url: https://github.com/architechlabs/simson-haos/blob/main/blueprints/automation/simson/door_camera_address.yaml
+  input:
+    secret_word:
+      name: Secret word
+      description: Long and hard to guess, such as gate-7Kp2xQ9mVd4. Anyone on your network who has it can ring.
+      selector:
+        text: {}
+    from_extension:
+      name: Door phone
+      description: The extension of the door camera or intercom.
+      selector:
+        text: {}
+    number:
+      name: Who rings
+      description: A phone or ring group extension, or an outside number.
+      selector:
+        text: {}
+    video:
+      name: Show the camera picture
+      default: true
+      selector:
+        boolean: {}
+    quiet_time:
+      name: Quiet time after a ring
+      default: 30
+      selector:
+        number:
+          min: 5
+          max: 3600
+          unit_of_measurement: s
+    also_do:
+      name: Also do
+      description: Optional extra steps, such as switching on the porch light.
+      default: []
+      selector:
+        action: {}
+mode: single
+max_exceeded: silent
+triggers:
+  - trigger: webhook
+    webhook_id: !input secret_word
+    allowed_methods:
+      - GET
+      - POST
+    local_only: true
+actions:
+  - action: simson.call_number
+    data:
+      number: !input number
+      from_extension: !input from_extension
+      video: !input video
+  - choose: []
+    default: !input also_do
+  - delay:
+      seconds: !input quiet_time

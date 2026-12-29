@@ -222,7 +222,8 @@ It then has an **Open door** button during calls, and its ringing events carry
 
 In **Settings → Automations → Blueprints → Import blueprint**, paste the address of a file in
 [`blueprints/automation/simson`](blueprints/automation/simson): call someone when a
-sensor trips, show the door on a TV when it rings, or run your own actions when a
+sensor trips, ring a phone when your door camera opens an address on your network,
+show the door on a TV when it rings, or run your own actions when a
 room's call starts and ends.
 
 ## If something does not work

@@ -8,7 +8,7 @@ BLUEPRINTS = sorted((Path(__file__).parent.parent / "blueprints" / "automation" 
 
 
 def test_the_ready_made_automations_are_there():
-    assert [path.stem for path in BLUEPRINTS] == ["call_when_something_happens", "door_rings", "notify_incoming_call", "room_call_hooks", "sos_room_call"]
+    assert [path.stem for path in BLUEPRINTS] == ["call_when_something_happens", "door_camera_address", "door_rings", "notify_incoming_call", "room_call_hooks", "sos_room_call"]
 
 
 @pytest.mark.parametrize("path", BLUEPRINTS, ids=lambda path: path.stem)
@@ -23,7 +23,7 @@ async def test_a_blueprint_is_valid_once_filled_in(path, tmp_path):
     HomeAssistant(str(tmp_path))  # templates are checked against a running instance
     blueprint = models.Blueprint(parse_yaml(path.read_text(encoding="utf-8")), path=path.name, expected_domain="automation",
                                  schema=AUTOMATION_BLUEPRINT_SCHEMA)
-    examples = {"trigger_entity": "binary_sensor.button", "call": "sensor.hall_call", "screen": "media_player.tv", "room_call": "sensor.hall_call",
+    examples = {"secret_word": "gate-fixture-word", "number": "1201", "trigger_entity": "binary_sensor.button", "call": "sensor.hall_call", "screen": "media_player.tv", "room_call": "sensor.hall_call",
                 "to": "1201", "from_extension": "1202", "door_phone": "1203", "on_start": [], "on_end": [],
                 "calls_event": "event.calls", "notify_service": "notify.mobile_app_pixel", "room": "sensor.hall_call", "contacts": ["1201"]}
     filled = models.BlueprintInputs(blueprint, {"use_blueprint": {"path": path.name, "input": {
