@@ -57,7 +57,7 @@ data:
 
 | Device | What it offers |
 |---|---|
-| **Your location** | Call state, who is calling, number to call, outgoing line, calling phone, ring time and delay, buttons to call and to end calls, call events |
+| **Your location** | Call state, who is calling, number to call, outgoing line, calling phone, ring time and delay, an optional call time limit (off unless you set it), buttons to call, to end calls and to clear stuck calls, call events |
 | **Each phone** | Registered or not, idle, ringing or in a call, last caller, ringing events, do not disturb, whom it answers by itself and after how long, and buttons to call it, call it on loudspeaker and hang up |
 | **Each trunk, SIM gateway and WhatsApp line** | Online, offline or available, its number and dial code, and the phones that may use it |
 | **Each number** | The phones it rings and the line it calls out on |

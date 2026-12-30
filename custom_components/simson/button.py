@@ -34,9 +34,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry, async
         if fresh:
             async_add_entities(fresh)
 
-    async_add_entities([SimsonCallNumber(entry), SimsonEndCalls(entry)])
+    async_add_entities([SimsonCallNumber(entry), SimsonEndCalls(entry), SimsonClearStuckCalls(entry)])
     for_each_phone(entry, async_add_entities, lambda phone: [PhoneCallSpeaker(entry, phone), PhoneHangUp(entry, phone),
                                                              *(PhoneAction(entry, phone, action) for action in _ACTIONS)])
+    for_each_phone(entry, async_add_entities, lambda line: [PhoneHangUp(entry, line)], gateways=True)
     for_each_person(entry, async_add_entities, lambda user: [CallPerson(entry, user)])
     for_each_door(entry, async_add_entities, lambda phone: [OpenDoor(entry, phone)])
     entry.runtime_data.rooms.on_added(lambda room: async_add_entities([
@@ -97,6 +98,20 @@ class SimsonEndCalls(SimsonSetting, ButtonEntity):
         await self.calls.end_all()
 
 
+class SimsonClearStuckCalls(SimsonSetting, ButtonEntity):
+    """Ends every call and frees every phone and line, also when no call is shown."""
+
+    _attr_icon = "mdi:phone-remove-outline"
+
+    def __init__(self, entry: SimsonConfigEntry) -> None:
+        super().__init__(entry, "clear_stuck_calls")
+
+    async def async_press(self) -> None:
+        outcome = await self.coordinator.config_entry.runtime_data.clear_stuck_calls()
+        if outcome["failed"]:
+            raise HomeAssistantError(f"Could not clear {', '.join(outcome['failed'])}. Try again in a moment.")
+
+
 class RoomButton(RoomEntity, ButtonEntity):
     """Start, answer or end the call of a room."""
 
@@ -154,7 +169,7 @@ class PhoneCallSpeaker(PhoneSetting, ButtonEntity):
 
 
 class PhoneHangUp(PhoneSetting, ButtonEntity):
-    """Ends the calls this phone is in."""
+    """Ends the calls on this phone or outside line."""
 
     _attr_icon = "mdi:phone-hangup-outline"
 

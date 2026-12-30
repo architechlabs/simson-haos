@@ -36,9 +36,11 @@ CONF_CALL_TARGET = "call_target"
 CONF_OUTGOING_LINE = "outgoing_line"
 CONF_RING_TIME = "ring_time"
 CONF_CALL_DELAY = "call_delay"
+CONF_CALL_TIME_LIMIT = "call_time_limit"  # minutes, 0 for none
 DEFAULT_RING_TIME = 30
 MAX_RING_TIME = 60
 MAX_CALL_DELAY = 300
+MAX_CALL_TIME_LIMIT = 240
 # Lines made on the spot for the devices of Home Assistant users.
 CONF_DEVICE_LINES = "device_lines"
 CONF_SELF_SETUP = "self_setup"

@@ -170,6 +170,9 @@
       "end_calls": {
         "name": "End all calls"
       },
+      "clear_stuck_calls": {
+        "name": "Clear stuck calls"
+      },
       "room_start": {
         "name": "Start call"
       },
@@ -245,6 +248,9 @@
       },
       "call_delay": {
         "name": "Delay before calling"
+      },
+      "call_time_limit": {
+        "name": "Call time limit (0 = no limit)"
       },
       "phone_auto_answer_delay": {
         "name": "Answer delay"

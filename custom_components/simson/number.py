@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import answering
-from .const import CONF_CALL_DELAY, CONF_RING_TIME, DEFAULT_RING_TIME, MAX_CALL_DELAY, MAX_RING_TIME
+from .const import CONF_CALL_DELAY, CONF_CALL_TIME_LIMIT, CONF_RING_TIME, DEFAULT_RING_TIME, MAX_CALL_DELAY, MAX_CALL_TIME_LIMIT, MAX_RING_TIME
 from .coordinator import SimsonConfigEntry
 from .entity import PhoneSetting, SimsonSetting, for_each_phone
 
@@ -17,6 +17,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: SimsonConfigEntry, async
     async_add_entities([
         SimsonSeconds(entry, CONF_RING_TIME, DEFAULT_RING_TIME, 10, MAX_RING_TIME, "mdi:bell-ring-outline"),
         SimsonSeconds(entry, CONF_CALL_DELAY, 0, 0, MAX_CALL_DELAY, "mdi:timer-sand"),
+        SimsonCallTimeLimit(entry, CONF_CALL_TIME_LIMIT, 0, 0, MAX_CALL_TIME_LIMIT, "mdi:timer-off-outline"),
     ])
     for_each_phone(entry, async_add_entities, lambda phone: [PhoneAnswerDelay(entry, phone)])
 
@@ -40,6 +41,12 @@ class SimsonSeconds(SimsonSetting, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         self.calls.save(**{self.key: int(value)})
+
+
+class SimsonCallTimeLimit(SimsonSeconds):
+    """Ends calls Home Assistant started after this many minutes. 0, the default, never does."""
+
+    _attr_native_unit_of_measurement = UnitOfTime.MINUTES
 
 
 class PhoneAnswerDelay(PhoneSetting, NumberEntity):

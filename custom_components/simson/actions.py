@@ -126,8 +126,7 @@ def async_register_actions(hass: HomeAssistant, find_entry) -> None:
         if data.get("phone"):
             phone = phones.phone(data["phone"], gateways=True)
             return {"released": [phone.extension] if await phones.release(phone) else [], "failed": []}
-        await runtime(call).calls.end_all()
-        return await phones.release_all()
+        return await runtime(call).clear_stuck_calls()
 
     async def call_user(call: ServiceCall) -> dict[str, Any]:
         data, phones = call.data, control(call)

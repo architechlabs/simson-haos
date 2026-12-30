@@ -10,7 +10,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from . import answering
 from .api import SimsonCallBridgeUnavailable, SimsonConflict, SimsonError, SimsonNotFound, SimsonPermissionError, SimsonPlanError
-from .const import CONF_CALL_DELAY, CONF_CALL_TARGET, CONF_DND_RESTORE, CONF_OUTGOING_LINE, CONF_RING_TIME, DEFAULT_RING_TIME
+from .const import CONF_CALL_DELAY, CONF_CALL_TARGET, CONF_CALL_TIME_LIMIT, CONF_DND_RESTORE, CONF_OUTGOING_LINE, CONF_RING_TIME, DEFAULT_RING_TIME
 from .coordinator import LIVE_PHASES, SimsonCoordinator
 from .resolve import ResolveError, plan_any_call
 
@@ -55,6 +55,7 @@ class Calls:
         wait = int(self.setting(CONF_CALL_DELAY, 0) if delay is None else delay)
         ring = int(timeout or self.setting(CONF_RING_TIME, DEFAULT_RING_TIME))
         line = line or self.setting(CONF_OUTGOING_LINE) or None
+        max_duration = max_duration or int(self.setting(CONF_CALL_TIME_LIMIT, 0)) * 60 or None
         plan = self._plan(target, caller, line)  # Say what is wrong now, not after the delay.
         call = (target, caller, line, video, ring, source_auto, target_auto, max_duration)
         if not wait:

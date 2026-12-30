@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import SimsonApi, SimsonAuthError, SimsonError, SimsonPermissionError
@@ -87,6 +87,14 @@ class SimsonRuntime:
     ice: "IceServers"
     announcer: "Announcer"
     control: "PhoneControl"
+
+    async def clear_stuck_calls(self) -> dict[str, list[str]]:
+        """End every call and free every phone and line. Says which were freed and which failed."""
+        try:
+            await self.calls.end_all()
+        except HomeAssistantError as error:
+            _LOGGER.warning("A call could not be ended normally, freeing the phones instead: %s", error)
+        return await self.control.release_all()
 
 
 @dataclass

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_phones import GATE, HALL, home, until  # noqa: F401 - home is a fixture
+from test_phones import GATE, HALL, TRUNK, home, until  # noqa: F401 - home is a fixture
 
 
 async def act(home, action, **data):
@@ -230,3 +230,58 @@ async def test_phone_buttons_act_only_while_they_can(home):
     speak.async_write_ha_state = lambda: None
     await speak.async_set_value("Door is open")
     assert home.server.commands[-1] == (HALL, {"action": "say", "message": "Door is open", "voice": "slt", "auto_answer": True})
+
+
+async def test_stuck_calls_are_cleared_with_one_button(home):
+    from homeassistant.exceptions import HomeAssistantError
+
+    clear = home.entity("button", "workspace:office_clear_stuck_calls")
+    await clear.async_press()
+    assert {endpoint for endpoint, request in home.server.commands if request["action"] == "release"} == {HALL, GATE, TRUNK}
+    home.server.refusals["release"] = "nothing_to_end"
+    await clear.async_press()  # nothing was stuck, which is fine
+    home.server.refusals["release"] = "failed"
+    with pytest.raises(HomeAssistantError, match="1040, 1041, 1700"):
+        await clear.async_press()
+
+
+async def test_an_outside_line_can_be_hung_up_from_its_own_device(home):
+    await home.entity("button", f"{TRUNK}_hang_up").async_press()
+    assert home.server.commands == [(TRUNK, {"action": "release"})]
+    for suffix in ("answer", "decline", "call_speaker"):  # a line does not ring by itself
+        assert not [item for item in home.entities("button") if item.unique_id == f"{TRUNK}_{suffix}"]
+
+
+async def test_a_call_time_limit_is_only_used_when_somebody_sets_one(home, monkeypatch):
+    calls, limits = home.runtime.calls, []
+
+    async def remember(seconds, call_id):
+        limits.append((seconds, call_id))
+
+    monkeypatch.setattr(calls, "_end_after", remember)
+    limit = home.entity("number", "workspace:office_call_time_limit")
+    assert limit.native_value == 0 and limit.native_min_value == 0
+    await calls.place("1041", caller="1040")
+    await home.hass.async_block_till_done()
+    assert limits == [], "calls have no limit unless one is chosen"
+    await limit.async_set_native_value(5)
+    assert limit.native_value == 5
+    await calls.place("1041", caller="1040")
+    await calls.place("1041", caller="1040", max_duration=30)
+    await until(lambda: len(limits) == 2)
+    assert limits == [(300, "new-call"), (30, "new-call")], "an action's own limit wins"
+    await limit.async_set_native_value(0)
+    await calls.place("1041", caller="1040")
+    await home.hass.async_block_till_done()
+    assert len(limits) == 2
+
+
+async def test_phones_are_freed_even_when_a_call_cannot_be_ended(home, monkeypatch):
+    from homeassistant.exceptions import HomeAssistantError
+
+    async def fails():
+        raise HomeAssistantError("Simson did not complete the request")
+
+    monkeypatch.setattr(home.runtime.calls, "end_all", fails)
+    await act(home, "clear_stuck_calls")
+    assert {endpoint for endpoint, request in home.server.commands if request["action"] == "release"} == {HALL, GATE, TRUNK}

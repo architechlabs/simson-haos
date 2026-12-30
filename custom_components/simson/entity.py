@@ -84,15 +84,15 @@ class PhoneSetting(PhoneEntity):
         return phone.answering if phone else None
 
 
-def for_each_phone(entry: SimsonConfigEntry, add: Callable[[list], None], build: Callable[[str], list]) -> None:
-    """Create entities for every phone, now and as phones are added in Simson."""
+def for_each_phone(entry: SimsonConfigEntry, add: Callable[[list], None], build: Callable[[str], list], *, gateways: bool = False) -> None:
+    """Create entities for every phone, or every gateway, now and as they are added in Simson."""
     coordinator = entry.runtime_data.coordinator
     known: set[str] = set()
 
     def add_new() -> None:
         fresh = []
         for extension_id, extension in coordinator.data.extensions.items():
-            if extension.gateway or extension_id in known:
+            if extension.gateway != gateways or extension_id in known:
                 continue
             known.add(extension_id)
             fresh.extend(build(extension_id))
